@@ -58,7 +58,12 @@ const categoryIconPaths: Record<ProductCategoryDto["iconKey"], string> = {
 };
 const categoryIcon = (key?: ProductCategoryDto["iconKey"] | null) =>
   key && categoryIconPaths[key] ? categoryIconPaths[key] : categoryIconPaths.basket;
-let countdownTimer: ReturnType<typeof setInterval> | null = null;
+const countdownTimers = new WeakMap<object, ReturnType<typeof setInterval>>();
+function stopHomeCountdown(page: object): void {
+  const timer = countdownTimers.get(page);
+  if (timer) clearInterval(timer);
+  countdownTimers.delete(page);
+}
 
 Page({
   onShareAppMessage() {
@@ -92,12 +97,12 @@ Page({
     } catch { /* Keep conservative safe-area and capsule spacing on older clients. */ }
   },
   onShow() {
-    if (countdownTimer) clearInterval(countdownTimer);
+    stopHomeCountdown(this);
     void this.loadCampaigns();
-    countdownTimer = setInterval(() => this.refreshCountdown(), 1000);
+    countdownTimers.set(this, setInterval(() => this.refreshCountdown(), 1000));
   },
-  onHide() { if (countdownTimer) clearInterval(countdownTimer); countdownTimer = null; },
-  onUnload() { if (countdownTimer) clearInterval(countdownTimer); countdownTimer = null; },
+  onHide() { stopHomeCountdown(this); },
+  onUnload() { stopHomeCountdown(this); },
   onPullDownRefresh() { void this.loadCampaigns().finally(() => wx.stopPullDownRefresh()); },
   refreshCountdown() {
     const heroCampaign = this.data.heroCampaign;

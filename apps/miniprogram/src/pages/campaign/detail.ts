@@ -26,7 +26,7 @@ import {
 } from "../../utils/pickup-point";
 import { PageLoadCoordinator } from "../../utils/page-load-guard";
 
-let countdownTimer: number | null = null;
+const countdownTimers = new WeakMap<object, ReturnType<typeof setInterval>>();
 const loadCoordinator = new PageLoadCoordinator();
 const initialShows = new WeakSet<object>();
 
@@ -212,13 +212,14 @@ Page({
     };
     tick();
     if (this.data.canBuy)
-      countdownTimer = setInterval(tick, 1000) as unknown as number;
+      countdownTimers.set(this, setInterval(tick, 1000));
   },
 
   stopCountdown() {
-    if (countdownTimer === null) return;
-    clearInterval(countdownTimer);
-    countdownTimer = null;
+    const timer = countdownTimers.get(this);
+    if (!timer) return;
+    clearInterval(timer);
+    countdownTimers.delete(this);
   },
 
   changeQuantity(event: WechatMiniprogram.BaseEvent) {

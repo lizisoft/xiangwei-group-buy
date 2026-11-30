@@ -181,7 +181,7 @@ function cachedAccessToken(): string | null {
   return app.globalData.accessToken ?? wx.getStorageSync<string>("accessToken") ?? null;
 }
 
-async function ensureAccessToken(): Promise<string> {
+function requireAccessToken(): string {
   const cached = cachedAccessToken();
   if (cached) { app.globalData.accessToken = cached; return cached; }
   // Protected reads and writes cannot silently enter phone authorization or
@@ -218,6 +218,24 @@ function performWechatLogin(privacyVersion: string, phoneCode?: string): Promise
   return flight.promise;
 }
 
+function createUnauthorizedError(requestEpoch: number, requestId?: unknown): AuthExpiredError {
+  const sessionWasCleared = sessionEpoch === requestEpoch;
+  if (sessionWasCleared) customerAuth.clearSession();
+  return new AuthExpiredError(requestEpoch, sessionWasCleared, safeRequestId(requestId));
+}
+
+function consumerAuthHeaders(
+  demoRequiredMessage = "请先登录后再查看个人资料",
+): Record<string, string> {
+  if (app.globalData.authMode === "wechat")
+    return { authorization: `Bearer ${requireAccessToken()}` };
+  if (!isDemoLoginAvailable())
+    throw new Error("当前环境未启用开发登录");
+  if (!hasDemoCustomerSession())
+    throw new Error(demoRequiredMessage);
+  return { "x-demo-user-id": "demo-user", "x-demo-role": "USER" };
+}
+
 async function request<T>(
   options: ClientRequestOptions,
 ): Promise<T> {
@@ -232,16 +250,7 @@ async function request<T>(
     ...(options.header as Record<string, string> | undefined),
   };
   if (options.auth !== "none") {
-    if (app.globalData.authMode === "wechat")
-      header.authorization = `Bearer ${await ensureAccessToken()}`;
-    else {
-      if (!isDemoLoginAvailable())
-        throw new Error("当前环境未启用开发登录");
-      if (!hasDemoCustomerSession())
-        throw new Error("请先登录后再查看或提交订单");
-      header["x-demo-user-id"] = "demo-user";
-      header["x-demo-role"] = "USER";
-    }
+    Object.assign(header, consumerAuthHeaders("请先登录后再查看或提交订单"));
   }
 
   return new Promise<T>((resolve, reject) => {
@@ -254,10 +263,8 @@ async function request<T>(
         if (response.statusCode >= 200 && response.statusCode < 300)
           return resolve(response.data.data);
         if (response.statusCode === 401) {
-          const sessionWasCleared = sessionEpoch === requestEpoch;
-          if (sessionWasCleared) customerAuth.clearSession();
           const body = response.data as unknown as ErrorEnvelope;
-          reject(new AuthExpiredError(requestEpoch, sessionWasCleared, safeRequestId(body?.requestId)));
+          reject(createUnauthorizedError(requestEpoch, body?.requestId));
           return;
         }
         const body = response.data as unknown as ErrorEnvelope;
@@ -300,14 +307,6 @@ function readLocalImage(filePath: string): Promise<ArrayBuffer> {
       fail: () => reject(new Error("图片读取失败，请重新选择")),
     });
   });
-}
-
-async function consumerAuthHeaders(): Promise<Record<string, string>> {
-  if (app.globalData.authMode === "wechat")
-    return { authorization: `Bearer ${await ensureAccessToken()}` };
-  if (!isDemoLoginAvailable() || !hasDemoCustomerSession())
-    throw new Error("请先登录后再查看个人资料");
-  return { "x-demo-user-id": "demo-user", "x-demo-role": "USER" };
 }
 
 export const api = {
@@ -368,21 +367,10 @@ export const api = {
     request<ConsumerProfileDto>({ url: "/api/v1/me/phone/rebind", method: "POST", data: { phoneCode, expectedVersion } }),
   uploadProfileImage: async (filePath: string) => {
       const requestEpoch = sessionEpoch;
-      const token = cachedAccessToken();
-      if (app.globalData.authMode === "wechat" && !token) {
-        throw new AuthExpiredError(sessionEpoch, true);
-      }
+      const authHeaders = consumerAuthHeaders("请先登录后再编辑资料");
       const contentType = profileImageMime(filePath);
       const body = await readLocalImage(filePath);
-      const header: Record<string, string> = { "content-type": contentType };
-      if (app.globalData.authMode === "wechat" && token) header.authorization = `Bearer ${token}`;
-      if (app.globalData.authMode === "demo") {
-        if (!isDemoLoginAvailable() || !hasDemoCustomerSession()) {
-          throw new Error("请先登录后再编辑资料");
-        }
-        header["x-demo-user-id"] = "demo-user";
-        header["x-demo-role"] = "USER";
-      }
+      const header: Record<string, string> = { "content-type": contentType, ...authHeaders };
       return new Promise<{ imageUrl: string }>((resolve, reject) => {
         wx.request<Envelope<{ imageUrl: string }>>({
           url: `${app.globalData.apiBaseUrl}/api/v1/me/profile-image`,
@@ -395,10 +383,8 @@ export const api = {
               return;
             }
             if (response.statusCode === 401) {
-              const sessionWasCleared = sessionEpoch === requestEpoch;
-              if (sessionWasCleared) customerAuth.clearSession();
               const body = response.data as unknown as ErrorEnvelope;
-              reject(new AuthExpiredError(requestEpoch, sessionWasCleared, safeRequestId(body?.requestId)));
+              reject(createUnauthorizedError(requestEpoch, body?.requestId));
               return;
             }
             const body = response.data as unknown as ErrorEnvelope;
@@ -415,7 +401,7 @@ export const api = {
     if (!imageUrl.startsWith("/api/v1/profile-images/"))
       throw new Error("头像地址无效");
     const requestEpoch = sessionEpoch;
-    const header = await consumerAuthHeaders();
+    const header = consumerAuthHeaders();
     return new Promise<string>((resolve, reject) => {
       wx.downloadFile({
         url: `${app.globalData.apiBaseUrl}${imageUrl}`,
@@ -426,9 +412,7 @@ export const api = {
             return;
           }
           if (response.statusCode === 401) {
-            const sessionWasCleared = sessionEpoch === requestEpoch;
-            if (sessionWasCleared) customerAuth.clearSession();
-            reject(new AuthExpiredError(requestEpoch, sessionWasCleared));
+            reject(createUnauthorizedError(requestEpoch));
             return;
           }
           reject(new Error("头像加载失败，请稍后重试"));

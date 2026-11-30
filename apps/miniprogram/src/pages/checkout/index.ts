@@ -15,12 +15,6 @@ import { formatMoney } from "../../utils/format";
 import { estimatedArrivalText, formatChinaDateTime, isCampaignPurchasable, unformedRuleText } from "../../utils/consumer-display";
 import { payOrder, payOrderCheckout } from "../../utils/payment";
 import { openPaymentResult, savePaymentResultContext } from "../../utils/payment-result-context";
-
-function omitProperties<T extends object, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> {
-  const copy = { ...value };
-  for (const key of keys) Reflect.deleteProperty(copy, key);
-  return copy as Omit<T, K>;
-}
 import {
   loadServiceAreaContext,
   type ServiceAreaSelection,
@@ -32,12 +26,44 @@ import {
 import { navigateToCustomerLogin } from "../../utils/auth-navigation";
 import { PageLoadCoordinator } from "../../utils/page-load-guard";
 import { PageActionCoordinator, isOwnedAuthExpiry } from "../../utils/page-action-coordinator";
+
+function omitProperties<T extends object, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> {
+  const copy = { ...value };
+  for (const key of keys) Reflect.deleteProperty(copy, key);
+  return copy as Omit<T, K>;
+}
+
 const loadCoordinator = new PageLoadCoordinator();
 const actionCoordinator = new PageActionCoordinator();
 
 interface CheckoutLine extends CartLine {
   priceText: string;
   amountText: string;
+}
+
+function buildValidatedCheckoutLines(
+  campaign: CampaignDto,
+  draftItems: readonly CartLine[],
+): CheckoutLine[] {
+  return draftItems.map((line) => {
+    const current = campaign.items.find((item) => item.skuId === line.skuId);
+    if (!current) throw new Error(`${line.title} 已不在本团销售`);
+    const available = current.stock - current.soldQuantity;
+    if (available < line.quantity)
+      throw new Error(
+        `${current.title} 仅剩 ${available} 件，请返回购物车调整数量`,
+      );
+    return {
+      ...line,
+      title: current.title,
+      skuName: current.skuName,
+      imageUrl: current.imageUrl,
+      unitPriceCents: current.unitPriceCents,
+      maxQuantity: available,
+      priceText: formatMoney(current.unitPriceCents),
+      amountText: formatMoney(current.unitPriceCents * line.quantity),
+    };
+  });
 }
 interface CheckoutGroupView extends CartSnapshot {
   groupKey: string;
@@ -120,27 +146,7 @@ Page({
           : null;
       if (!context.selected) throw new Error("请先选择本团支持的收货区域");
       if (!pickupPoint) throw new Error("请先选择本团指定的固定自提点");
-      const items: CheckoutLine[] = draft.items.map((line) => {
-        const current = campaign.items.find(
-          (item) => item.skuId === line.skuId,
-        );
-        if (!current) throw new Error(`${line.title} 已不在本团销售`);
-        const available = current.stock - current.soldQuantity;
-        if (available < line.quantity)
-          throw new Error(
-            `${current.title} 仅剩 ${available} 件，请返回购物车调整数量`,
-          );
-        return {
-          ...line,
-          title: current.title,
-          skuName: current.skuName,
-          imageUrl: current.imageUrl,
-          unitPriceCents: current.unitPriceCents,
-          maxQuantity: available,
-          priceText: formatMoney(current.unitPriceCents),
-          amountText: formatMoney(current.unitPriceCents * line.quantity),
-        };
-      });
+      const items = buildValidatedCheckoutLines(campaign, draft.items);
       if (
         draft.serviceAreaId !== context.selected.id ||
         draft.pickupPointId !== pickupPoint.id
@@ -217,22 +223,7 @@ Page({
         const point = points.find((value) => value.id === group.pickupPointId && value.status === "ACTIVE");
         if (!area || campaign.serviceAreaId !== group.serviceAreaId) throw new Error(`“${group.campaignTitle}”的收货区域已不可用`);
         if (!point || campaign.deliveryPlan?.pickupPointId !== point.id) throw new Error(`“${group.campaignTitle}”的固定自提点已不可用`);
-        const items = group.items.map((line): CheckoutLine => {
-          const current = campaign.items.find((item) => item.skuId === line.skuId);
-          if (!current) throw new Error(`${line.title} 已不在本团销售`);
-          const available = current.stock - current.soldQuantity;
-          if (available < line.quantity) throw new Error(`${current.title} 仅剩 ${available} 件，请返回购物车调整数量`);
-          return {
-            ...line,
-            title: current.title,
-            skuName: current.skuName,
-            imageUrl: current.imageUrl,
-            unitPriceCents: current.unitPriceCents,
-            maxQuantity: available,
-            priceText: formatMoney(current.unitPriceCents),
-            amountText: formatMoney(current.unitPriceCents * line.quantity),
-          };
-        });
+        const items = buildValidatedCheckoutLines(campaign, group.items);
         const priceChanged = items.some((item) => group.items.find((line) => line.skuId === item.skuId)?.unitPriceCents !== item.unitPriceCents);
         const updated: CartSnapshot = {
           ...group,

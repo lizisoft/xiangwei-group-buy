@@ -1,4 +1,6 @@
-import { Input, Select, Space, Tag, Typography } from "antd";
+import dayjs from "dayjs";
+import { Alert, Button, Card, Input, Select, Space, Tag, Typography } from "antd";
+import type { AdminPage } from "./navigation.ts";
 import { appendAdminRequestId, adminErrorText } from "./api.ts";
 import { formatValidationDetails } from "./campaign-form.ts";
 import { displayLabel } from "./labels.ts";
@@ -118,3 +120,33 @@ export function ListFilters({label,query,onQuery,status,onStatus,statuses}: {lab
   </Space>;
 }
 export const matchesKeyword = (query:string,...values:unknown[]) => !query.trim() || values.some(value => String(value ?? "").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+
+export const safeRefundAmount = (value: {refundAmountCents?: unknown; financialFactsError?: string | null}) =>
+  typeof value.refundAmountCents === "number" && Number.isSafeInteger(value.refundAmountCents) && value.refundAmountCents > 0
+    ? value.refundAmountCents
+    : null;
+export const refundAmountText = (value: {refundAmountCents?: unknown; financialFactsError?: string | null; refundAmountKind?: string | null}) => {
+  const amount = safeRefundAmount(value);
+  return amount === null ? (value.financialFactsError ?? "金额待核查") : `${value.refundAmountKind === "RECORDED" ? "已提交 " : value.refundAmountKind === "PENDING" ? "待执行 " : ""}${money(amount)}`;
+};
+export const dateTime = (value: string | dayjs.Dayjs) =>
+  dayjs(value).format("YYYY-MM-DD HH:mm");
+export function PageLoadError({
+  page,
+  reload,
+}: {
+  page: AdminPage;
+  reload: () => Promise<void>;
+}) {
+  return (
+    <Card>
+      <Alert
+        type="error"
+        showIcon
+        message={`${displayLabel(page)}数据加载失败`}
+        description="后台服务暂时无法连接，已保留填写内容，请启动服务后重试。"
+        action={<Button onClick={() => void reload().catch(() => undefined)}>重试</Button>}
+      />
+    </Card>
+  );
+}

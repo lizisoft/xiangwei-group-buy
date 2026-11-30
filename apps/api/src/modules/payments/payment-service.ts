@@ -1003,19 +1003,39 @@ export class PaymentService {
     if (!Number.isSafeInteger(additionalCents) || additionalCents <= 0 || existingCents + additionalCents > Number(checkout.totalCents))
       throw new BusinessError("REFUND_AMOUNT_EXCEEDED", "合并支付累计退款不能超过实付总额", 409);
   }
-  private async submitOrderRefund(refund: OrderRefund, manualRecovery = false): Promise<void> {
+  private refundRecoveryStore<T extends OrderRefund | PartialRefund>(kind: "FULL" | "PARTIAL"): {
+    claim: (id: string, leaseUntil: string, now: string, token: string) => Promise<boolean>;
+    saveIfClaimed: (refund: T, token: string) => Promise<boolean>;
+    saveIfUnclaimed: (refund: T, now: string) => Promise<boolean>;
+  } {
+    if (kind === "FULL") {
+      return {
+        claim: (id, leaseUntil, now, token) => this.store.claimOrderRefundSubmission(id, leaseUntil, now, token),
+        saveIfClaimed: (refund, token) => this.store.saveOrderRefundIfClaimed(refund as OrderRefund, token),
+        saveIfUnclaimed: (refund, now) => this.store.saveOrderRefundIfUnclaimed(refund as OrderRefund, now),
+      };
+    }
+    return {
+      claim: (id, leaseUntil, now, token) => this.store.claimPartialRefundSubmission(id, leaseUntil, now, token),
+      saveIfClaimed: (refund, token) => this.store.savePartialRefundIfClaimed(refund as PartialRefund, token),
+      saveIfUnclaimed: (refund, now) => this.store.savePartialRefundIfUnclaimed(refund as PartialRefund, now),
+    };
+  }
+  private async submitRefund<T extends OrderRefund | PartialRefund>(
+    kind: "FULL" | "PARTIAL",
+    refund: T,
+    manualRecovery = false,
+  ): Promise<void> {
     if (!this.isDue(refund)) return;
+    const target = this.refundRecoveryStore<T>(kind);
     if (!manualRecovery && this.isExhausted(refund.recoveryAttempts ?? 0)) {
-      await this.store.saveOrderRefundIfUnclaimed(
-        this.toManualHold(refund),
-        new Date().toISOString(),
-      );
+      await target.saveIfUnclaimed(this.toManualHold(refund), new Date().toISOString());
       return;
     }
     const token = randomUUID();
     const now = Date.now();
     if (
-      !(await this.store.claimOrderRefundSubmission(
+      !(await target.claim(
         refund.id,
         new Date(now + refundLeaseMs).toISOString(),
         new Date(now).toISOString(),
@@ -1029,83 +1049,39 @@ export class PaymentService {
     } catch (error) {
       // Submission is ambiguous: provider may have accepted the stable
       // out-refund number and lost the response. Query it before any retry.
-      await this.store.saveOrderRefundIfClaimed(
-        this.afterSubmissionError(refund, error),
-        token,
-      );
+      await target.saveIfClaimed(this.afterSubmissionError(refund, error), token);
       throw error;
     }
-    await this.store.saveOrderRefundIfClaimed(
-      this.afterSubmissionResult(refund, result),
-      token,
-    );
+    await target.saveIfClaimed(this.afterSubmissionResult(refund, result), token);
   }
-  private async submitPartialRefund(refund: PartialRefund, manualRecovery = false): Promise<void> {
-    if (!this.isDue(refund)) return;
-    if (!manualRecovery && this.isExhausted(refund.recoveryAttempts ?? 0)) {
-      await this.store.savePartialRefundIfUnclaimed(
-        this.toManualHold(refund),
-        new Date().toISOString(),
-      );
-      return;
-    }
-    const token = randomUUID();
-    const now = Date.now();
-    if (
-      !(await this.store.claimPartialRefundSubmission(
-        refund.id,
-        new Date(now + refundLeaseMs).toISOString(),
-        new Date(now).toISOString(),
-        token,
-      ))
-    )
-      return;
-    let result;
-    try {
-      result = await this.provider.refund(await this.refundRequest(refund));
-    } catch (error) {
-      await this.store.savePartialRefundIfClaimed(
-        this.afterSubmissionError(refund, error),
-        token,
-      );
-      throw error;
-    }
-    await this.store.savePartialRefundIfClaimed(
-      this.afterSubmissionResult(refund, result),
-      token,
-    );
+  private submitOrderRefund(refund: OrderRefund, manualRecovery = false): Promise<void> {
+    return this.submitRefund("FULL", refund, manualRecovery);
   }
-  private async reconcileOrderRefund(refund: OrderRefund): Promise<void> {
+  private submitPartialRefund(refund: PartialRefund, manualRecovery = false): Promise<void> {
+    return this.submitRefund("PARTIAL", refund, manualRecovery);
+  }
+  private async reconcileRefund<T extends OrderRefund | PartialRefund>(
+    kind: "FULL" | "PARTIAL",
+    refund: T,
+  ): Promise<void> {
     if (this.isExhausted(refund.recoveryAttempts ?? 0)) {
-      await this.store.saveOrderRefundIfUnclaimed(
+      await this.refundRecoveryStore<T>(kind).saveIfUnclaimed(
         this.toManualHold(refund),
         new Date().toISOString(),
       );
       return;
     }
-    if (
-      ["CREATED", "RETRYABLE_FAILURE", "FAILED"].includes(refund.status)
-    ) {
-      await this.submitOrderRefund(refund);
+    if (["CREATED", "RETRYABLE_FAILURE", "FAILED"].includes(refund.status)) {
+      await this.submitRefund(kind, refund);
       return;
     }
-    await this.queryOrderRefund(refund);
+    await this.queryRefund(kind, refund);
   }
-  private async reconcilePartialRefund(refund: PartialRefund): Promise<void> {
-    if (this.isExhausted(refund.recoveryAttempts ?? 0)) {
-      await this.store.savePartialRefundIfUnclaimed(
-        this.toManualHold(refund),
-        new Date().toISOString(),
-      );
-      return;
-    }
-    if (
-      ["CREATED", "RETRYABLE_FAILURE", "FAILED"].includes(refund.status)
-    ) {
-      await this.submitPartialRefund(refund);
-      return;
-    }
-    await this.queryPartialRefund(refund);
+  private reconcileOrderRefund(refund: OrderRefund): Promise<void> {
+    return this.reconcileRefund("FULL", refund);
+  }
+  private reconcilePartialRefund(refund: PartialRefund): Promise<void> {
+    return this.reconcileRefund("PARTIAL", refund);
   }
   private isDue(refund: OrderRefund | PartialRefund): boolean {
     return !refund.nextAttemptAt || Date.parse(refund.nextAttemptAt) <= Date.now();
@@ -1192,53 +1168,43 @@ export class PaymentService {
         : null,
     } as T;
   }
-  private async queryOrderRefund(refund: OrderRefund): Promise<void> {
+  private async queryRefund<T extends OrderRefund | PartialRefund>(
+    kind: "FULL" | "PARTIAL",
+    refund: T,
+  ): Promise<void> {
     if (!this.isDue(refund)) return;
+    const target = this.refundRecoveryStore<T>(kind);
     try {
       const result = await this.provider.queryRefund({ providerRefundNo: refund.providerRefundNo });
       const queries = (refund.queryAttempts ?? 0) + 1;
       const recoveryAttempts = this.nextRecoveryCount(refund);
       const exhausted = this.isExhausted(recoveryAttempts);
       const next: Pick<
-        OrderRefund,
+        T,
         "status" | "providerRefundId" | "lastError" | "nextAttemptAt" | "manualHoldReason" | "manualProviderStatus"
       > = "kind" in result
         ? { status: exhausted ? "MANUAL_HOLD" : "RETRYABLE_FAILURE", providerRefundId: null, lastError: "provider refund not found", nextAttemptAt: exhausted ? null : this.nextAttempt(recoveryAttempts), manualProviderStatus: "NOT_FOUND", manualHoldReason: exhausted ? "退款自动恢复次数已达上限，等待人工处理" : null }
         : { status: result.status === "SUCCEEDED" ? "SUCCEEDED" : result.status === "PROCESSING" && !exhausted ? "PROCESSING" : "MANUAL_HOLD", providerRefundId: result.providerRefundId, lastError: result.status === "FAILED" || result.status === "CLOSED" || result.status === "ABNORMAL" ? `provider returned ${result.status}` : null, nextAttemptAt: result.status === "PROCESSING" && !exhausted ? this.nextAttempt(recoveryAttempts) : null, manualProviderStatus: result.status === "SUCCEEDED" || (result.status === "PROCESSING" && !exhausted) ? null : result.status, manualHoldReason: exhausted ? result.status === "PROCESSING" ? exhaustedProcessingInstruction : "退款自动恢复次数已达上限，等待人工处理" : result.status === "FAILED" || result.status === "CLOSED" || result.status === "ABNORMAL" ? `退款机构状态 ${result.status}，需人工处理` : null };
-      await this.store.saveOrderRefundIfUnclaimed({ ...refund, ...next, queryAttempts: queries, recoveryAttempts, submissionLeaseUntil: null, submissionClaimToken: null }, new Date().toISOString());
+      await target.saveIfUnclaimed(
+        { ...refund, ...next, queryAttempts: queries, recoveryAttempts, submissionLeaseUntil: null, submissionClaimToken: null },
+        new Date().toISOString(),
+      );
     } catch (error) {
-      await this.recordOrderQueryError(refund, error);
+      await this.recordQueryError(kind, refund, error);
     }
   }
-  private async queryPartialRefund(refund: PartialRefund): Promise<void> {
-    if (!this.isDue(refund)) return;
-    try {
-      const result = await this.provider.queryRefund({ providerRefundNo: refund.providerRefundNo });
-      const queries = (refund.queryAttempts ?? 0) + 1;
-      const recoveryAttempts = this.nextRecoveryCount(refund);
-      const exhausted = this.isExhausted(recoveryAttempts);
-      const next: Pick<
-        PartialRefund,
-        "status" | "providerRefundId" | "lastError" | "nextAttemptAt" | "manualHoldReason" | "manualProviderStatus"
-      > = "kind" in result
-        ? { status: exhausted ? "MANUAL_HOLD" : "RETRYABLE_FAILURE", providerRefundId: null, lastError: "provider refund not found", nextAttemptAt: exhausted ? null : this.nextAttempt(recoveryAttempts), manualProviderStatus: "NOT_FOUND", manualHoldReason: exhausted ? "退款自动恢复次数已达上限，等待人工处理" : null }
-        : { status: result.status === "SUCCEEDED" ? "SUCCEEDED" : result.status === "PROCESSING" && !exhausted ? "PROCESSING" : "MANUAL_HOLD", providerRefundId: result.providerRefundId, lastError: result.status === "FAILED" || result.status === "CLOSED" || result.status === "ABNORMAL" ? `provider returned ${result.status}` : null, nextAttemptAt: result.status === "PROCESSING" && !exhausted ? this.nextAttempt(recoveryAttempts) : null, manualProviderStatus: result.status === "SUCCEEDED" || (result.status === "PROCESSING" && !exhausted) ? null : result.status, manualHoldReason: exhausted ? result.status === "PROCESSING" ? exhaustedProcessingInstruction : "退款自动恢复次数已达上限，等待人工处理" : result.status === "FAILED" || result.status === "CLOSED" || result.status === "ABNORMAL" ? `退款机构状态 ${result.status}，需人工处理` : null };
-      await this.store.savePartialRefundIfUnclaimed({ ...refund, ...next, queryAttempts: queries, recoveryAttempts, submissionLeaseUntil: null, submissionClaimToken: null }, new Date().toISOString());
-    } catch (error) {
-      await this.recordPartialQueryError(refund, error);
-    }
-  }
-  private async recordOrderQueryError(refund: OrderRefund, error: unknown) {
+  private async recordQueryError<T extends OrderRefund | PartialRefund>(
+    kind: "FULL" | "PARTIAL",
+    refund: T,
+    error: unknown,
+  ): Promise<void> {
     const queries = (refund.queryAttempts ?? 0) + 1;
     const recoveryAttempts = this.nextRecoveryCount(refund);
     const exhausted = this.isExhausted(recoveryAttempts);
-    await this.store.saveOrderRefundIfUnclaimed({ ...refund, status: exhausted ? "MANUAL_HOLD" : "SUBMISSION_UNKNOWN", queryAttempts: queries, recoveryAttempts, nextAttemptAt: exhausted ? null : this.nextAttempt(recoveryAttempts), lastError: this.errorText(error), manualHoldReason: exhausted ? "退款自动恢复次数已达上限，等待人工处理" : null }, new Date().toISOString());
-  }
-  private async recordPartialQueryError(refund: PartialRefund, error: unknown) {
-    const queries = (refund.queryAttempts ?? 0) + 1;
-    const recoveryAttempts = this.nextRecoveryCount(refund);
-    const exhausted = this.isExhausted(recoveryAttempts);
-    await this.store.savePartialRefundIfUnclaimed({ ...refund, status: exhausted ? "MANUAL_HOLD" : "SUBMISSION_UNKNOWN", queryAttempts: queries, recoveryAttempts, nextAttemptAt: exhausted ? null : this.nextAttempt(recoveryAttempts), lastError: this.errorText(error), manualHoldReason: exhausted ? "退款自动恢复次数已达上限，等待人工处理" : null }, new Date().toISOString());
+    await this.refundRecoveryStore<T>(kind).saveIfUnclaimed(
+      { ...refund, status: exhausted ? "MANUAL_HOLD" : "SUBMISSION_UNKNOWN", queryAttempts: queries, recoveryAttempts, nextAttemptAt: exhausted ? null : this.nextAttempt(recoveryAttempts), lastError: this.errorText(error), manualHoldReason: exhausted ? "退款自动恢复次数已达上限，等待人工处理" : null },
+      new Date().toISOString(),
+    );
   }
   private async finalizeOrderRefund(orderId: string): Promise<void> {
     await this.store.transaction(async (store) => {

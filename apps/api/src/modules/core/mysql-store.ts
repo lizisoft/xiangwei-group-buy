@@ -287,18 +287,13 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
     if (orderIds.length) await this.loadEntityNeed(scope, { collection: "lines", index: "a", values: orderIds });
 
     if (["getAuthSession", "getActiveAuthSession"].includes(method)) {
+      // The base-store validity check also consults the user and employee rows.
       const row = (await this.entityRows(scope, { collection: "sessions", key: String(args[0]) }))[0];
       const session = row ? decodeEntityDocument("sessions", row.document) as { userId?: string } : null;
       if (session?.userId) {
         await this.loadEntityNeed(scope, { collection: "users", key: session.userId });
         await this.loadEntityNeed(scope, { collection: "staff", key: session.userId });
       }
-    }
-    if (method === "getAuthSession" || method === "getActiveAuthSession") {
-      // The base-store validity check also consults an employee's access row.
-      const sessionRows = await this.entityRows(scope, { collection: "sessions", key: String(args[0]) });
-      const session = sessionRows[0] ? decodeEntityDocument("sessions", sessionRows[0]!.document) as { userId?: string } : null;
-      if (session?.userId) await this.loadEntityNeed(scope, { collection: "staff", key: session.userId });
     }
     if (method === "getCampaignForUpdate" || method === "getCampaign" || method === "saveCampaign" || method === "deleteDraftCampaign") {
       // Campaign items are stored with their parent document, so this remains a single bounded row read.

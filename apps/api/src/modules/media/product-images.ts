@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, rename, unlink, statfs, readdir, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, unlink, statfs, readdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import sharp from 'sharp';
 import { BusinessError } from '@hometown/domain';
@@ -107,11 +107,19 @@ export class ProductImages {
   }
   public async read(name: string): Promise<Buffer> {
     if (!filenamePattern.test(name)) throw missing();
+    const targetPath = resolve(this.directory, name);
     try {
-      const file = await open(resolve(this.directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+      const linkInfo = await lstat(targetPath);
+      if (linkInfo.isSymbolicLink() || !linkInfo.isFile()) throw missing();
+      const file = await open(targetPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
-        const stat = await file.stat();
-        if (!stat.isFile() || stat.size > this.options.maxStoredBytes) throw missing();
+        const info = await file.stat();
+        if (
+          !info.isFile() ||
+          info.size > this.options.maxStoredBytes ||
+          info.dev !== linkInfo.dev ||
+          info.ino !== linkInfo.ino
+        ) throw missing();
         return await file.readFile();
       } finally { await file.close(); }
     } catch { throw missing(); }

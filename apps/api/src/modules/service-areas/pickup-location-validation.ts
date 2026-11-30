@@ -38,9 +38,6 @@ export type PossibleDuplicatePickupPoint = {
 
 const EARTH_RADIUS_METERS = 6_371_000;
 
-// The shared domain package currently enumerates legacy error codes only.  The
-// API contract owns these additive location codes; keep their runtime value
-// explicit until the separately governed domain package is extended.
 function locationError(
   code:
     | "LOCATION_VERIFICATION_NOT_CONFIGURED"
@@ -51,7 +48,7 @@ function locationError(
   statusCode: number,
   details?: unknown,
 ): BusinessError {
-  return new BusinessError(code as never, message, statusCode, details);
+  return new BusinessError(code, message, statusCode, details);
 }
 
 export function normalizePickupAddress(value: string): string {

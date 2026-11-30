@@ -23,7 +23,6 @@ export type RefundObligationStore = Pick<
   | "getCheckoutBatchForUpdate"
   | "getOrderRefundByOrder"
   | "listPartialRefundsByOrder"
-  | "getOrderRefundByOrder"
   | "saveOrderRefund"
   | "savePaymentIfStatus"
 >;

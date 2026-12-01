@@ -382,7 +382,7 @@ describe("checkout page guest/auth handoff", () => {
   });
 
   it("shows each multi-checkout group's own threshold and failure action", async () => {
-    const { page, instance } = await loadPage({ multiCheckout: true, mixedMultiCheckout: true });
+    const { page, instance, requests } = await loadPage({ multiCheckout: true, mixedMultiCheckout: true });
     await page.loadCheckout.call(instance);
     await settle();
     const groups = instance.data.groups as Array<{ minimumQuantity: number; failureRuleText: string; campaignTitle: string }>;
@@ -391,6 +391,13 @@ describe("checkout page guest/auth handoff", () => {
       [7, expect.stringContaining("延期一次")],
     ]);
     expect(groups[1]?.campaignTitle).toBe("第二个团期 · 标题较长用于检查换行");
+    expect(requests.filter(({ url }) => url.includes("/api/v1/campaigns/")).length).toBe(2);
+    expect(requests.filter(({ url }) => url.endsWith("/api/v1/service-areas")).length).toBe(1);
+    expect(requests.filter(({ url }) => url.endsWith("/api/v1/pickup-points?serviceAreaId=area-1")).length).toBe(1);
+
+    await page.loadCheckout.call(instance);
+    expect(requests.filter(({ url }) => url.endsWith("/api/v1/service-areas")).length).toBe(2);
+    expect(requests.filter(({ url }) => url.endsWith("/api/v1/pickup-points?serviceAreaId=area-1")).length).toBe(2);
   });
 
   it("carries the original cart version across multi-checkout draft revalidation", async () => {

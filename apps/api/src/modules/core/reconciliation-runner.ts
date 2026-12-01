@@ -10,11 +10,11 @@ import type { PaymentService } from "../../modules/payments/payment-service.js";
 export interface ReconciliationRunnerDependencies {
   app: FastifyInstance;
   store: CommerceStore;
-  scheduler: CampaignScheduler;
-  orders: OrderService;
-  payments: PaymentService;
-  communityOperations: CommunityOperationsService;
-  notifications: NotificationService;
+  scheduler: Pick<CampaignScheduler, "reconcile" | "runReconciliation">;
+  orders: Pick<OrderService, "cancelPending">;
+  payments: Pick<PaymentService, "expirePendingOrders" | "reconcileRefunds">;
+  communityOperations: Pick<CommunityOperationsService, "reconcilePickupDeadlines" | "reconcileExpiredPickupRefunds" | "reconcileCancellationRefunds">;
+  notifications: Pick<NotificationService, "drainPending">;
   maintenanceMode: boolean;
   persistenceMode: string;
 }
@@ -54,7 +54,18 @@ export function createReconciliationRunner(
     if (reconciliationRunning) return;
     reconciliationRunning = true;
     try {
+      let stepFailure: string | null = null;
       const acquired = await scheduler.runReconciliation(async (assertOwned) => {
+        const runStep = async (step: string, work: () => Promise<unknown>) => {
+          // Losing ownership stops the cycle, even after a recoverable step error.
+          await assertOwned();
+          try {
+            await work();
+          } catch (error) {
+            stepFailure ??= operationalErrorText(error);
+            app.log.error({ step, error: operationalErrorDiagnostics(error) }, "background reconciliation step failed");
+          }
+        };
         await assertOwned();
         if (Date.now() - lastAuthenticationCleanupAt >= 60_000) {
           const now = await store.databaseNow();
@@ -74,22 +85,19 @@ export function createReconciliationRunner(
         const expiredPayments = await payments.expirePendingOrders((orderId, userId) => orders.cancelPending(orderId, userId));
         if (expiredPayments.failed > 0)
           app.log.warn(expiredPayments, "pending order expiry kept orders open while payment provider status was unresolved");
-        await assertOwned();
-        await communityOperations.reconcilePickupDeadlines();
-        await assertOwned();
-        const refunds = await payments.reconcileRefunds();
-        if (refunds.failed > 0)
-          app.log.error(refunds, "refund reconciliation completed with recoverable failures");
-        await assertOwned();
-        await communityOperations.reconcileExpiredPickupRefunds();
-        await assertOwned();
-        await communityOperations.reconcileCancellationRefunds();
-        await assertOwned();
-        await notifications.drainPending();
+        await runStep("pickup-deadlines", () => communityOperations.reconcilePickupDeadlines());
+        await runStep("refunds", async () => {
+          const refunds = await payments.reconcileRefunds();
+          if (refunds.failed > 0)
+            app.log.error(refunds, "refund reconciliation completed with recoverable failures");
+        });
+        await runStep("expired-pickup-refunds", () => communityOperations.reconcileExpiredPickupRefunds());
+        await runStep("cancellation-refunds", () => communityOperations.reconcileCancellationRefunds());
+        await runStep("notifications", () => notifications.drainPending());
       });
       if (acquired) {
-        lastReconciliationAt = new Date().toISOString();
-        lastReconciliationError = null;
+        if (!stepFailure) lastReconciliationAt = new Date().toISOString();
+        lastReconciliationError = stepFailure;
       }
     } catch (error) {
       lastReconciliationError = operationalErrorText(error);

@@ -212,11 +212,18 @@ Page({
     }
     this.setData({ loading: true, error: "" });
     try {
+      const sharedAreas = api.listServiceAreas();
+      const pointsByArea = new Map<string, ReturnType<typeof api.listPickupPoints>>();
       const groups = await Promise.all(draft.groups.map(async (group): Promise<CheckoutGroupView> => {
+        let areaPoints = pointsByArea.get(group.serviceAreaId);
+        if (!areaPoints) {
+          areaPoints = api.listPickupPoints(group.serviceAreaId);
+          pointsByArea.set(group.serviceAreaId, areaPoints);
+        }
         const [campaign, areas, points] = await Promise.all([
           api.getCampaign(group.campaignId),
-          api.listServiceAreas(),
-          api.listPickupPoints(group.serviceAreaId),
+          sharedAreas,
+          areaPoints,
         ]);
         if (!isCampaignPurchasable(campaign)) throw new Error(`“${group.campaignTitle}”已截单或暂不可下单`);
         const area = areas.find((value) => value.id === group.serviceAreaId && value.orderEnabled);

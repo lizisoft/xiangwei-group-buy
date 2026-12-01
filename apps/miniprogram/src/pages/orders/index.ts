@@ -23,7 +23,7 @@ interface OrdersCache {
   nextCursor: { createdAt: string; id: string } | null;
 }
 let cachedOrders: OrdersCache | null = null;
-let loadingMoreOrders = false;
+let paginationOwner: OrdersCache | null = null;
 const loadCoordinator = new PageLoadCoordinator();
 function inFilter(order: OrderView, filter: string): boolean {
   if (filter === "PENDING") return order.status === "PENDING_PAYMENT";
@@ -48,6 +48,23 @@ function deliveryText(plan: DeliveryPlanDto | null): {
   return { name: plan.siteName, address: plan.address };
 }
 
+function toOrderView(order: OrderDto): OrderView {
+  const delivery = deliveryText(order.deliveryPlan);
+  const firstItem = order.items[0];
+  return {
+    ...order,
+    total: formatMoney(order.totalCents),
+    createdText: formatDateTime(order.createdAt),
+    statusText: orderStatusCopy(order.status).text,
+    statusTone: orderStatusTone(order.status),
+    canPickup: order.status === "READY_FOR_PICKUP",
+    deliveryName: delivery.name,
+    deliveryAddress: delivery.address,
+    itemSummary: order.items.map((item) => `${item.name} × ${item.quantity}`).join("、"),
+    imageUrl: firstItem?.skuId ? (firstItem.imageUrl ?? "") : "",
+  };
+}
+
 Page({
   data: {
     orders: [] as OrderView[],
@@ -68,7 +85,7 @@ Page({
     // account may change while this tab is kept alive, so rendering the old
     // rows during loading would leak the previous account's orders.
     cachedOrders = null;
-    loadingMoreOrders = false;
+    paginationOwner = null;
     this.setData({ loading: true, error: "", activeFilter, orders: [], hasMore: false, loadingMore: false, loadMoreError: "" });
     if (!customerAuth.isLoggedIn()) {
       this.setData({
@@ -80,28 +97,8 @@ Page({
     }
     try {
       const page = await api.listOrdersPage(20, undefined, activeFilter);
-      const orders = page.items;
       if (!loadCoordinator.isCurrent(loadGuard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return;
-      const items = orders.map((order) => {
-        const delivery = deliveryText(order.deliveryPlan);
-        const firstSkuId = order.items[0]?.skuId;
-        return {
-          ...order,
-          total: formatMoney(order.totalCents),
-          createdText: formatDateTime(order.createdAt),
-          statusText: orderStatusCopy(order.status).text,
-          statusTone: orderStatusTone(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
-          deliveryName: delivery.name,
-          deliveryAddress: delivery.address,
-          itemSummary: order.items
-            .map((item) => `${item.name} × ${item.quantity}`)
-            .join("、"),
-          imageUrl: firstSkuId
-            ? (order.items.find((item) => item.skuId === firstSkuId)?.imageUrl ?? "")
-            : "",
-        };
-      });
+      const items = page.items.map(toOrderView);
       cachedOrders = { epoch: loadGuard.epoch, generation: loadGuard.generation, items, hasMore: page.hasMore, nextCursor: page.nextCursor };
       this.setData({ orders: items.filter((order) => inFilter(order, activeFilter)), hasMore: page.hasMore });
     } catch (error) {
@@ -113,7 +110,7 @@ Page({
       if (error instanceof AuthExpiredError) {
         if (!ownExpiry || !loadCoordinator.isLive(loadGuard)) return;
         cachedOrders = null;
-      this.setData({ orders: [], loading: false, error: customerErrorMessage(error, "订单加载失败，请稍后重试") });
+        this.setData({ orders: [], loading: false, error: customerErrorMessage(error, "订单加载失败，请稍后重试") });
         navigateToCustomerLogin("orders", "/pages/orders/index");
         return;
       }
@@ -128,49 +125,36 @@ Page({
   onUnload() { loadCoordinator.unload(); },
   async loadMore() {
     const cache = cachedOrders;
-    if (!cache || !cache.hasMore || !cache.nextCursor || loadingMoreOrders || !customerAuth.isLoggedIn()) return;
+    if (!cache || !cache.hasMore || !cache.nextCursor || paginationOwner || !customerAuth.isLoggedIn()) return;
     const guard = { epoch: cache.epoch, generation: cache.generation, isActive: true as const };
-    if (!loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch())) return;
-    loadingMoreOrders = true;
+    const isCurrent = () => loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch()) && customerAuth.isLoggedIn();
+    if (!isCurrent()) return;
+    const activeFilter = this.data.activeFilter;
+    paginationOwner = cache;
     this.setData({ loadingMore: true, loadMoreError: "" });
     try {
-      const page = await api.listOrdersPage(20, cache.nextCursor, this.data.activeFilter);
-      if (!loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch()) || cachedOrders !== cache || !customerAuth.isLoggedIn()) return;
-      const deliveryItems = await Promise.all(page.items.map(async (order) => {
-        const delivery = deliveryText(order.deliveryPlan);
-        const firstSkuId = order.items[0]?.skuId;
-        return {
-          ...order,
-          total: formatMoney(order.totalCents),
-          createdText: formatDateTime(order.createdAt),
-          statusText: orderStatusCopy(order.status).text,
-          statusTone: orderStatusTone(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
-          deliveryName: delivery.name,
-          deliveryAddress: delivery.address,
-          itemSummary: order.items.map((item) => `${item.name} × ${item.quantity}`).join("、"),
-          imageUrl: firstSkuId ? (order.items.find((item) => item.skuId === firstSkuId)?.imageUrl ?? "") : "",
-        };
-      }));
-      const combined = [...cache.items, ...deliveryItems];
+      const page = await api.listOrdersPage(20, cache.nextCursor, activeFilter);
+      if (paginationOwner !== cache || !isCurrent()) return;
+      const combined = [...cache.items, ...page.items.map(toOrderView)];
       const unique = [...new Map(combined.map((order) => [order.id, order])).values()];
       const next: OrdersCache = { ...cache, items: unique, hasMore: page.hasMore, nextCursor: page.nextCursor };
       cachedOrders = next;
-      this.setData({ orders: unique.filter((order) => inFilter(order, this.data.activeFilter)), hasMore: page.hasMore });
+      this.setData({ orders: unique.filter((order) => inFilter(order, activeFilter)), hasMore: page.hasMore });
     } catch (error) {
-      this.setData({ loadMoreError: customerErrorMessage(error, "加载更多订单失败") });
+      if (paginationOwner === cache && isCurrent())
+        this.setData({ loadMoreError: customerErrorMessage(error, "加载更多订单失败") });
     } finally {
-      loadingMoreOrders = false;
-      const latest = cachedOrders;
-      if (latest && loadCoordinator.isCurrent({ epoch: latest.epoch, generation: latest.generation, isActive: true }, customerAuth.captureSessionEpoch()))
-        this.setData({ loadingMore: false });
+      if (paginationOwner === cache) {
+        paginationOwner = null;
+        if (isCurrent()) this.setData({ loadingMore: false });
+      }
     }
   },
   async changeFilter(event: WechatMiniprogram.BaseEvent) {
     const activeFilter = event.currentTarget.dataset.filter as string;
     const guard = loadCoordinator.begin(customerAuth.captureSessionEpoch());
     cachedOrders = null;
-    loadingMoreOrders = false;
+    paginationOwner = null;
     this.setData({ activeFilter, loading: true, error: "", orders: [], hasMore: false, loadingMore: false, loadMoreError: "" });
     if (!customerAuth.isLoggedIn()) {
       this.setData({ loading: false, error: "登录后可查看你的订单与领取进度" });
@@ -179,22 +163,7 @@ Page({
     try {
       const page = await api.listOrdersPage(20, undefined, activeFilter);
       if (!loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return;
-      const items = await Promise.all(page.items.map(async (order) => {
-        const delivery = deliveryText(order.deliveryPlan);
-        const firstSkuId = order.items[0]?.skuId;
-        return {
-          ...order,
-          total: formatMoney(order.totalCents),
-          createdText: formatDateTime(order.createdAt),
-          statusText: orderStatusCopy(order.status).text,
-          statusTone: orderStatusTone(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
-          deliveryName: delivery.name,
-          deliveryAddress: delivery.address,
-          itemSummary: order.items.map((item) => `${item.name} × ${item.quantity}`).join("、"),
-          imageUrl: firstSkuId ? (order.items.find((item) => item.skuId === firstSkuId)?.imageUrl ?? "") : "",
-        };
-      }));
+      const items = page.items.map(toOrderView);
       cachedOrders = { epoch: guard.epoch, generation: guard.generation, items, hasMore: page.hasMore, nextCursor: page.nextCursor };
       this.setData({ orders: items.filter((order) => inFilter(order, activeFilter)), hasMore: page.hasMore });
     } catch (error) {

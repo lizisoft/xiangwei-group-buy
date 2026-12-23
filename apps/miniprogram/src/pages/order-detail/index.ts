@@ -1,3 +1,4 @@
+import { showAppModal } from "../../utils/app-modal";
 import { api, AuthExpiredError, customerAuth, customerErrorMessage } from "../../utils/api";
 import {
   canSubmitCommunityQualityCase,
@@ -31,12 +32,13 @@ type ItemView = OrderDto["items"][number] & {
 
 interface OrderDetailView extends OrderDto {
   totalText: string;
+  shippingFeeText?: string;
   createdText: string;
   statusText: string;
   statusTone: string;
   statusHint: string;
   canPay: boolean;
-  canCancel: boolean;
+  homeQualityDeadlineText?: string;
   canPickup: boolean;
   canAfterSale: boolean;
   afterSaleViews: Array<{
@@ -49,6 +51,7 @@ interface OrderDetailView extends OrderDto {
   deliveryName: string;
   deliveryAddress: string;
   deliveryTime: string;
+  deliveryTrackingTime?: string;
   partialRefundText: string | null;
   fulfillmentExceptionHint: string | null;
   pickupWindowText: string | null;
@@ -169,10 +172,25 @@ Page({
       return false;
     }
     try {
-      const order = await api.getOrder(this.data.id);
+      let id = this.data.id;
+      if (/^H[TB][0-9]{13}[A-F0-9]{8}$/.test(id)) {
+        const target = await api.resolvePaymentOrder(id);
+        if (!loadCoordinator.isCurrent(loadGuard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return false;
+        if (target.resource === "checkout") {
+          wx.redirectTo({ url: `/pages/payment-result/index?resource=checkout&id=${encodeURIComponent(target.id)}&outcome=uncertain&tradeNo=${encodeURIComponent(id)}` });
+          return false;
+        }
+        id = target.id;
+      }
+      const order = await api.getOrder(id);
       if (!loadCoordinator.isCurrent(loadGuard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return false;
       const status = orderStatusCopy(order.status);
-      const location = locationCopy(order.deliveryPlan);
+      const tracking = order.homeDelivery?.shipment;
+      const location = order.homeDelivery ? {
+        name: order.homeDelivery.address.recipient,
+        address: `${order.homeDelivery.address.regionName} ${order.homeDelivery.address.addressLine}`,
+        time: tracking ? `${tracking.carrier} · ${tracking.trackingNumber}` : "发货后可查看运单",
+      } : locationCopy(order.deliveryPlan);
       const reasonBySku = new Map<string, string>();
       for (const exception of order.fulfillmentExceptions ?? [])
         for (const item of exception.items)
@@ -191,8 +209,9 @@ Page({
           ...item,
           priceText: formatMoney(item.unitPriceCents),
           amountText: formatMoney(item.amountCents),
-          fulfillmentText:
-            item.exceptionQuantity > 0
+          fulfillmentText: order.homeDelivery
+            ? tracking?.deliveredAt ? "已送达" : tracking ? "运输中" : "待发货"
+            : item.exceptionQuantity > 0
               ? `待领 ${item.remainingPickupQuantity ?? item.fulfilledQuantity} 件 · 异常 ${item.exceptionQuantity} 件`
               : item.fulfilledQuantity > 0
                 ? `待领 ${item.remainingPickupQuantity ?? item.fulfilledQuantity} 件`
@@ -217,14 +236,15 @@ Page({
           createdText: formatDateTime(qualityCase.registeredAt),
         }),
       );
-      const communityQualityOpen = canSubmitCommunityQualityCase(order);
-      const pickupWindowText = order.pickupWindow
-        ? pickupWindowStatusText(order.pickupWindow.status)
+      const communityQualityOpen = canSubmitCommunityQualityCase(order, order.serverTime ? Date.parse(order.serverTime) : Date.now())
+        && order.items.some(item => (item.qualityEligibleQuantity ?? 0) > 0);
+      const pickupWindowText = !order.homeDelivery && order.pickupWindow
+        ? order.pickupWindow.autoConfirmAt && order.pickupWindow.status === "ACTIVE" ? null : pickupWindowStatusText(order.pickupWindow.status)
         : null;
       const cancellationText = order.cancellation
         ? cancellationStatusText(order.cancellation.status, order.cancellation.reviewNote)
         : null;
-      const pickupReceiptViews = (order.pickupReceipts ?? []).map((receipt) => ({
+      const pickupReceiptViews = (order.homeDelivery ? [] : order.pickupReceipts ?? []).map((receipt) => ({
         id: receipt.id,
         pickedUpText: `领取时间：${formatChinaDateTime(receipt.pickedUpAt, true)}（中国时间）`,
         quantityText: `本次领取 ${receipt.quantity} 件`,
@@ -234,30 +254,31 @@ Page({
         order: {
           ...order,
           totalText: formatMoney(order.totalCents),
+          ...(order.homeDelivery ? { shippingFeeText: formatMoney(order.homeDelivery.shippingFeeCents) } : {}),
           createdText: formatDateTime(order.createdAt),
           statusText: status.text,
           statusTone: orderStatusTone(order.status),
-          statusHint: status.hint,
+          statusHint: order.homeDelivery && order.status === "IN_TRANSIT" ? "快递运输中" : status.hint,
           canPay: order.status === "PENDING_PAYMENT",
-          canCancel: [
-            "PENDING_PAYMENT",
-            "PAID_WAITING_CLOSE",
-            "LOCKED",
-            "ALLOCATING",
-          ].includes(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
+          ...(order.homeDelivery && order.qualityDeadlineAt ? {
+            homeQualityDeadlineText: formatChinaDateTime(order.qualityDeadlineAt, true),
+          } : {}),
+          canPickup: !order.homeDelivery && order.status === "READY_FOR_PICKUP",
           canAfterSale: communityQualityOpen,
           afterSaleViews: communityQualityViews,
           deliveryName: location.name,
           deliveryAddress: location.address,
           deliveryTime: location.time,
-          fulfillmentExceptionHint: !["PICKED_UP", "COMPLETED"].includes(
+          ...(tracking ? { deliveryTrackingTime: tracking.deliveredAt
+            ? `送达：${formatDateTime(tracking.deliveredAt)}`
+            : `已登记运单：${formatDateTime(tracking.submittedAt)}` } : {}),
+          fulfillmentExceptionHint: !order.homeDelivery && !["PICKED_UP", "COMPLETED"].includes(
             order.status,
           )
             ? "商品异常由平台按明细核实和退款；正常商品不受影响，可继续领取。"
             : null,
           pickupWindowText,
-          pickupDeadlineText: pickupDeadlineText(order.pickupDeadlineAt ?? order.pickupWindow?.deadlineAt),
+          pickupDeadlineText: order.homeDelivery || order.pickupAutoConfirm48h || order.pickupWindow?.autoConfirmAt ? "" : pickupDeadlineText(order.pickupDeadlineAt ?? order.pickupWindow?.deadlineAt),
           pickupReceiptViews,
           cancellationText,
           partialRefundText: partialRefunds.length
@@ -366,7 +387,7 @@ Page({
   },
   async pay() {
     const order = this.data.order;
-    if (!order || !order.canPay || this.data.paying) return;
+    if (!order || !order.canPay || this.data.paying || this.data.cancelling) return;
     const action = actionCoordinator.begin(customerAuth.captureSessionEpoch());
     const current = () => actionCoordinator.isCurrent(action, customerAuth.captureSessionEpoch()) && customerAuth.isLoggedIn();
     if (!current()) return;
@@ -396,7 +417,7 @@ Page({
         return;
       }
       if (!current()) return;
-      void wx.showModal({
+      void showAppModal({
         title: "支付未完成",
         content: "支付暂未完成，请稍后在订单详情继续支付。",
         showCancel: false,
@@ -411,18 +432,16 @@ Page({
   },
   async cancel() {
     const order = this.data.order;
-    if (!order || !order.canCancel || this.data.cancelling) return;
+    if (!order || order.status !== "PENDING_PAYMENT" || order.paidAt || this.data.paying || this.data.cancelling) return;
     const action = actionCoordinator.begin(customerAuth.captureSessionEpoch());
     const current = () => actionCoordinator.isCurrent(action, customerAuth.captureSessionEpoch()) && customerAuth.isLoggedIn();
-    const paidOrder = order.status !== "PENDING_PAYMENT";
     if (!current()) return;
-    const result = await wx.showModal({
-      title: paidOrder ? "申请取消社区订单？" : "取消未支付订单？",
-      content: paidOrder
-        ? "截单前将原路全额退款；截单后会进入运营审核与财务退款流程。"
-        : "取消后商品会回到本团可售库存，需重新下单才能支付。",
-      confirmText: paidOrder ? "提交申请" : "确认取消",
-      confirmColor: "#cf492f",
+    const result = await showAppModal({
+      title: "取消未支付订单？",
+      content: order.checkoutBatch && order.checkoutBatch.orderCount > 1
+        ? "取消将关闭整批未付款订单并释放库存。"
+        : "取消会释放库存。如需购买，请重新下单。",
+      confirmText: "确认取消",
     });
     if (!current()) return;
     if (!result.confirm) return;
@@ -438,9 +457,7 @@ Page({
         ? "订单已取消"
         : confirmedStatus === "PENDING_PAYMENT" || confirmedStatus === "PAID_WAITING_CLOSE"
           ? "支付状态已核实，订单未取消"
-          : paidOrder
-            ? "取消申请已提交"
-            : "订单状态已更新";
+          : "订单状态已更新";
       void wx.showToast({
         title: toast,
         icon: "success",
@@ -452,8 +469,9 @@ Page({
         return;
       }
       if (!current()) return;
-      void wx.showModal({
-        title: "取消失败",
+      void this.loadOrder();
+      void showAppModal({
+        title: "未能取消订单",
         content: customerErrorMessage(error, "操作失败，请稍后重试"),
         showCancel: false,
       });

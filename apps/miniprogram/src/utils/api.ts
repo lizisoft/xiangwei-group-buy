@@ -28,6 +28,7 @@ interface PaymentResult {
 type AuthRequirement = "required" | "none";
 type ClientRequestOptions = WechatMiniprogram.RequestOption & {
   auth?: AuthRequirement;
+  expectNoContent?: boolean;
 };
 
 let loginFlight: { epoch: number; phone: boolean; promise: Promise<WechatLoginOutcome> } | null = null;
@@ -112,6 +113,8 @@ export function customerErrorMessage(
     error instanceof AuthExpiredError || error instanceof ConsumerApiError ? error.requestId : undefined,
   );
   if (error instanceof AuthExpiredError) return withRequestId(error.message, requestId);
+  if (error instanceof ConsumerApiError && error.code === "BUYER_NOT_ENABLED")
+    return withRequestId("商城暂未开放下单，请留意后续开售通知。", requestId);
   const message = error instanceof Error ? error.message.trim() : "";
   let safeMessage: string;
   if (
@@ -237,7 +240,7 @@ function consumerAuthHeaders(
 }
 
 async function request<T>(
-  options: ClientRequestOptions,
+  { expectNoContent = false, ...options }: ClientRequestOptions,
 ): Promise<T> {
   const requestEpoch = sessionEpoch;
   const method = (options.method ?? "GET").toUpperCase();
@@ -260,8 +263,13 @@ async function request<T>(
       header,
       url: `${app.globalData.apiBaseUrl}${options.url}`,
       success(response) {
-        if (response.statusCode >= 200 && response.statusCode < 300)
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          if (expectNoContent && response.statusCode === 204) return resolve(undefined as T);
+          if (expectNoContent || response.statusCode === 204 || !response.data ||
+              typeof response.data !== "object" || !("data" in response.data))
+            return reject(new ConsumerApiError("服务响应异常，请稍后重试。"));
           return resolve(response.data.data);
+        }
         if (response.statusCode === 401) {
           const body = response.data as unknown as ErrorEnvelope;
           reject(createUnauthorizedError(requestEpoch, body?.requestId));
@@ -421,6 +429,10 @@ export const api = {
       });
     });
   },
+  resolvePaymentOrder: (tradeNo: string) =>
+    request<{ resource: "order" | "checkout"; id: string }>({
+      url: `/api/v1/orders/by-trade-no?tradeNo=${encodeURIComponent(tradeNo)}`, method: "GET",
+    }),
   getOrder: (id: string) =>
     request<OrderDto>({ url: `/api/v1/orders/${id}`, method: "GET" }),
   cancelOrder: (id: string) =>
@@ -428,8 +440,9 @@ export const api = {
       url: `/api/v1/orders/${encodeURIComponent(id)}/cancel`,
       method: "POST",
     }),
+  getHomeDeliveryOptions: () => request<HomeDeliveryOptionDto[]>({ url: "/api/v1/fulfillment/home-options", method: "GET" }),
   getPickupCode: (orderId: string) =>
-    request<{ code: string; expiresAt: string }>({
+    request<{ code: string; expiresAt: string | null }>({
       url: `/api/v1/pickup-code?orderId=${orderId}`,
       method: "GET",
     }),
@@ -439,12 +452,7 @@ export const api = {
       method: "POST",
     }),
   createOrder: (
-    payload: {
-      campaignId: string;
-      serviceAreaId: string;
-      pickupPointId: string;
-      items: Array<{ skuId: string; quantity: number }>;
-    },
+    payload: CheckoutOrderInput,
     key: string,
   ) =>
     request<OrderDto>({
@@ -459,13 +467,14 @@ export const api = {
       method: "POST",
     }),
   createOrderCheckout: (
-    groups: Array<{ campaignId: string; serviceAreaId: string; pickupPointId: string; items: Array<{ skuId: string; quantity: number }> }>,
+    groups: CheckoutOrderInput[],
     key: string,
+    expectedTotalCents?: number,
   ) => request<{ checkoutBatch: { id: string; outTradeNo: string; orderIds: string[]; totalCents: number; expiresAt: string; status: string }; orders: OrderDto[] }>({
     url: "/api/v1/order-checkouts",
     method: "POST",
     header: { "Idempotency-Key": key },
-    data: { groups },
+    data: { groups, ...(expectedTotalCents === undefined ? {} : { expectedTotalCents }) },
   }),
   initiateCheckoutPayment: (checkoutBatchId: string) =>
     request<PaymentResult>({ url: `/api/v1/order-checkouts/${encodeURIComponent(checkoutBatchId)}/pay`, method: "POST" }),
@@ -549,9 +558,10 @@ export const api = {
       }>
     >({ url: "/api/v1/notifications", method: "GET" }),
   markNotificationRead: (id: string) =>
-    request<unknown>({
+    request<void>({
       url: `/api/v1/notifications/${encodeURIComponent(id)}/read`,
       method: "POST",
+      expectNoContent: true,
     }),
   saveNotificationPreferences: (
     types: Array<

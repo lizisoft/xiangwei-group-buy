@@ -70,7 +70,7 @@ export async function replaceDatabaseRows(connection: Connection, snapshot: Rese
     for (const row of desired[table]) {
       await connection.execute(statement, columns.map(column => {
         const value = row[column.name];
-        if (value === undefined) fail("Missing backup column");
+        if (value === undefined) return fail("Missing backup column");
         return value !== null && binary(column) ? Buffer.from(value!, "hex") : value;
       }));
     }

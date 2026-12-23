@@ -90,6 +90,7 @@ export const STORE_READ_METHODS: ReadonlySet<string> = new Set([
   "listExpiredPendingOrders",
   "getOrder",
   "getOrderByNo",
+  "getCheckoutBatchByOutTradeNo",
   "listOrderLinesByCampaign",
   "listOrderDeliveryFacts",
   "getPaymentByOrder",
@@ -437,6 +438,7 @@ export interface OrderStore {
   getCheckoutBatch(id: string): Promise<CheckoutBatch | null>;
   getCheckoutBatchForUpdate(id: string): Promise<CheckoutBatch | null>;
   getCheckoutBatchByOrder(orderId: string): Promise<CheckoutBatch | null>;
+  getCheckoutBatchByOutTradeNo(outTradeNo: string): Promise<CheckoutBatch | null>;
   getCheckoutBatchByOutTradeNoForUpdate(outTradeNo: string): Promise<CheckoutBatch | null>;
   saveCheckoutBatch(value: CheckoutBatch): Promise<void>;
   saveOrder(value: Order): Promise<void>;

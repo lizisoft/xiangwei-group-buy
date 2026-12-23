@@ -16,6 +16,7 @@ export interface ReconciliationRunnerDependencies {
   communityOperations: CommunityOperationsService;
   notifications: NotificationService;
   maintenanceMode: boolean;
+  catalogAdminOnly: boolean;
   persistenceMode: string;
 }
 
@@ -42,6 +43,7 @@ export function createReconciliationRunner(
     communityOperations,
     notifications,
     maintenanceMode,
+    catalogAdminOnly,
     persistenceMode,
   } = dependencies;
   let reconciliationRunning = false;
@@ -69,6 +71,7 @@ export function createReconciliationRunner(
           lastAuthenticationCleanupAt = Date.now();
         }
         await assertOwned();
+        if (catalogAdminOnly) return;
         await scheduler.reconcile(await store.listCampaignsByStatus(["OPEN"]));
         await assertOwned();
         const expiredPayments = await payments.expirePendingOrders((orderId, userId) => orders.cancelPending(orderId, userId));

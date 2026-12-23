@@ -3,7 +3,7 @@ export interface MigrationConnection {
   commit(): Promise<unknown>;
   rollback(): Promise<unknown>;
   query(sql: string): Promise<unknown>;
-  execute(sql: string, values?: unknown[]): Promise<unknown>;
+  execute(sql: string, values?: string[]): Promise<unknown>;
 }
 
 export async function applyMigration(

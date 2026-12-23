@@ -73,6 +73,17 @@ describe("production configuration safety", () => {
     expect(() => loadConfig({ ...good, WECHAT_SUBSCRIBE_SITE_TEMPLATE_DATA: '{"thing1":"{{title}}"}' })).toThrow(/字段/);
     expect(() => loadConfig({ ...good, WECHAT_SUBSCRIBE_MINIPROGRAM_STATE: undefined })).toThrow(/trial/);
   });
+  it("can explicitly disable subscriptions without weakening the payment configuration", () => {
+    const base = Object.fromEntries(Object.entries(productionBase).filter(([key]) => !key.startsWith("WECHAT_SUBSCRIBE_")));
+    const disabled = { ...base, WECHAT_SUBSCRIBE_ENABLED: "false",
+      WECHAT_PAY_NOTIFY_URL: "https://saas.liziqi.icu/api/v1/payments/wechat/notify",
+      WECHAT_PAY_REFUND_NOTIFY_URL: "https://saas.liziqi.icu/api/v1/payments/wechat/refund-notify" };
+    expect(loadConfig(disabled)).toMatchObject({ WECHAT_SUBSCRIBE_ENABLED: false, PAYMENT_PROVIDER: "wechat" });
+    expect(() => loadConfig({ ...disabled, WECHAT_PAY_PRIVATE_KEY_PATH: undefined })).toThrow(/支付配置不完整/);
+    expect(() => loadConfig({ ...disabled, WECHAT_SUBSCRIBE_SITE_TEMPLATE_ID: "partially-set" })).toThrow(/须移除/);
+    expect(() => loadConfig({ ...disabled, WECHAT_SUBSCRIBE_ENABLED: "true" })).toThrow(/trial/);
+  });
+
   it("accepts concrete HTTPS callback hosts", () => {
     expect(() =>
       loadConfig({

@@ -50,4 +50,30 @@ describe("service area selection", () => {
     expect(clearPickupPointSelection).not.toHaveBeenCalled();
     expect(removeStorageSync).not.toHaveBeenCalled();
   });
+
+  it("preserves a newly selected area and point when an old list omits the new area", async () => {
+    const oldArea = { id: "area-a", name: "旧区", regionCode: "110101", orderEnabled: true };
+    const nextArea = { ...oldArea, id: "area-b", name: "新区", regionCode: "110102" };
+    const nextPoint = { id: "point-b", serviceAreaId: nextArea.id, name: "新区点位", address: "新区地址" };
+    const storage = new Map<string, unknown>([
+      ["selectedServiceArea", oldArea],
+      ["selectedPickupPoint", { ...nextPoint, id: "point-a", serviceAreaId: oldArea.id }],
+    ]);
+    vi.stubGlobal("wx", {
+      getStorageSync: (key: string) => storage.get(key),
+      removeStorageSync: (key: string) => storage.delete(key),
+    });
+    let resolve!: (areas: unknown[]) => void;
+    vi.doMock("./api", () => ({ api: { listServiceAreas: () => new Promise((done) => { resolve = done; }) } }));
+    vi.doUnmock("./pickup-point");
+    const { loadServiceAreaContext } = await import("./service-area");
+    const request = loadServiceAreaContext();
+    storage.set("selectedServiceArea", nextArea);
+    storage.set("selectedPickupPoint", nextPoint);
+    resolve([oldArea]);
+
+    expect(await request).toMatchObject({ selected: null, selectionWasInvalidated: false, selectionChanged: true });
+    expect(storage.get("selectedServiceArea")).toEqual(nextArea);
+    expect(storage.get("selectedPickupPoint")).toEqual(nextPoint);
+  });
 });

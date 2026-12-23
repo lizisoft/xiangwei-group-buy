@@ -27,14 +27,16 @@ describe('mini-program bootstrap environment fail-closed', () => {
     await expect(bootstrap(accountInfo, hasAccountInfoApi)).rejects.toThrow(/无法确认/);
   });
 
-  it('accepts only an explicit develop environment and registers the configured app', async () => {
-    const registerApp = await bootstrap({ miniProgram: { envVersion: 'develop' } });
+  it.each(['develop', 'trial', 'release'])('registers the public %s app without requesting location', async (envVersion) => {
+    const registerApp = await bootstrap({ miniProgram: { envVersion } });
     expect(registerApp).toHaveBeenCalledWith(expect.objectContaining({
       globalData: expect.objectContaining({
         apiBaseUrl: 'https://saas.liziqi.icu',
         authMode: 'wechat',
         demoLoginEnabled: false,
+        subscriptionTemplates: [],
       }),
     }));
+    expect(registerApp.mock.calls[0]?.[0].onLaunch).toBeUndefined();
   });
 });

@@ -1,12 +1,17 @@
 import { api, AuthExpiredError } from "./api";
 
-export type PaymentAttemptOutcome = "returned" | "cancelled" | "failed" | "uncertain";
+export const paymentAttemptOutcomes = ["returned", "cancelled", "failed", "uncertain", "prepay-failed", "unsupported"] as const;
+export type PaymentAttemptOutcome = typeof paymentAttemptOutcomes[number];
 
-function requestWechatPayment(payload: Record<string, string>): Promise<PaymentAttemptOutcome> {
-  const { timeStamp, nonceStr, paySign } = payload;
-  const packageValue = payload.package;
+export function isPaymentAttemptOutcome(value: unknown): value is PaymentAttemptOutcome {
+  return paymentAttemptOutcomes.some((outcome) => outcome === value);
+}
+
+function requestWechatPayment(payload: Record<string, string> | undefined): Promise<PaymentAttemptOutcome> {
+  const { timeStamp, nonceStr, package: packageValue, paySign } = payload ?? {};
   if (!timeStamp || !nonceStr || !packageValue || !paySign)
-    return Promise.resolve("uncertain");
+    return Promise.resolve("prepay-failed");
+  if (typeof wx.requestPayment !== "function") return Promise.resolve("unsupported");
   return new Promise((resolve) => {
     let settled = false;
     const finish = (outcome: PaymentAttemptOutcome) => {
@@ -26,8 +31,17 @@ function requestWechatPayment(payload: Record<string, string>): Promise<PaymentA
         paySign,
         success: () => finish("returned"),
         fail: (error) => {
-          const errorMessage = error.errMsg ?? "";
-          finish(/cancel/i.test(errorMessage) ? "cancelled" : errorMessage ? "failed" : "uncertain");
+          const message = (error.errMsg ?? "").trim();
+          if (("errno" in error && error.errno === 102) ||
+              /^requestPayment:fail (?:jsapi has no permission|no permission|access denied|banned|not supported)[.;]?$/i.test(message)) {
+            finish("unsupported");
+          } else if (/^requestPayment:fail (?:cancel|cancelled|canceled|user cancel)$/i.test(message)) {
+            finish("cancelled");
+          } else if (/^requestPayment:fail (?:sign error|invalid signature|parameter error)$/i.test(message)) {
+            finish("failed");
+          } else {
+            finish("uncertain");
+          }
         },
       });
     } catch {
@@ -36,34 +50,34 @@ function requestWechatPayment(payload: Record<string, string>): Promise<PaymentA
   });
 }
 
-/** Client callbacks are clues only; the result page must re-read server state. */
-export async function payOrder(orderId: string, beforeNext?: () => boolean): Promise<PaymentAttemptOutcome> {
+/** A lost prepay response cannot produce a checkout attempt on this device. */
+async function attemptPayment(
+  initiate: () => ReturnType<typeof api.initiatePayment>,
+  confirmMock: () => Promise<unknown>,
+  beforeNext?: () => boolean,
+): Promise<PaymentAttemptOutcome> {
+  let payment: Awaited<ReturnType<typeof initiate>>;
   try {
-    const payment = await api.initiatePayment(orderId);
-    if (beforeNext && !beforeNext()) return "uncertain";
-    if (payment.provider === "mock") {
-      await api.mockPay(orderId);
-      return "returned";
-    }
-    return await requestWechatPayment(payment.clientPayload);
+    payment = await initiate();
+  } catch (error) {
+    if (error instanceof AuthExpiredError) throw error;
+    return "prepay-failed";
+  }
+  if (beforeNext && !beforeNext()) return "uncertain";
+  if (payment.provider === "wechat") return requestWechatPayment(payment.clientPayload);
+  try {
+    await confirmMock();
+    return "returned";
   } catch (error) {
     if (error instanceof AuthExpiredError) throw error;
     return "uncertain";
   }
 }
 
-/** Client callbacks are clues only; the result page must re-read server state. */
-export async function payOrderCheckout(checkoutBatchId: string, beforeNext?: () => boolean): Promise<PaymentAttemptOutcome> {
-  try {
-    const payment = await api.initiateCheckoutPayment(checkoutBatchId);
-    if (beforeNext && !beforeNext()) return "uncertain";
-    if (payment.provider === "mock") {
-      await api.mockPayCheckout(checkoutBatchId);
-      return "returned";
-    }
-    return await requestWechatPayment(payment.clientPayload);
-  } catch (error) {
-    if (error instanceof AuthExpiredError) throw error;
-    return "uncertain";
-  }
+export function payOrder(orderId: string, beforeNext?: () => boolean): Promise<PaymentAttemptOutcome> {
+  return attemptPayment(() => api.initiatePayment(orderId), () => api.mockPay(orderId), beforeNext);
+}
+
+export function payOrderCheckout(checkoutBatchId: string, beforeNext?: () => boolean): Promise<PaymentAttemptOutcome> {
+  return attemptPayment(() => api.initiateCheckoutPayment(checkoutBatchId), () => api.mockPayCheckout(checkoutBatchId), beforeNext);
 }

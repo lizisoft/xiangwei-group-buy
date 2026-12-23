@@ -4,10 +4,11 @@
   min-height: 100vh;
   box-sizing: border-box;
   padding-bottom: calc(44rpx + env(safe-area-inset-bottom));
-  color: #1c2a34;
-  background: #fffefd;
+  color: var(--ink);
+  background: var(--canvas);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 }
+.login-page__safe-top { flex: none; background: var(--canvas); }
 .login-page__navigation { position: absolute; left: 20rpx; width: 44px; z-index: 2; }
 .login-page .login-page__back {
   display: flex;
@@ -26,13 +27,13 @@
   background: transparent !important;
   box-shadow: none;
 }
-.login-page__back-icon { width: 38rpx; height: 38rpx; transform: rotate(180deg); filter: brightness(0) invert(1); }
+.login-page__back-icon { width: 38rpx; height: 38rpx; transform: rotate(180deg); }
 .login-page__hero { display: block; flex: none; width: 100%; }
-.login-page__intro { padding: 0 64rpx; margin-top: -8rpx; position: relative; }
+.login-page__intro { padding: 0 36rpx; margin-top: -8rpx; position: relative; }
 .login-page__brand { display: block; color: #c2412d; font-size: 38rpx; font-weight: 700; line-height: 54rpx; }
 .login-page__title { display: block; margin-top: 18rpx; font-size: 46rpx; font-weight: 700; line-height: 66rpx; letter-spacing: 1rpx; }
 .login-page__subtitle { display: block; margin-top: 14rpx; color: #62676b; font-size: 27rpx; line-height: 40rpx; }
-.login-page__actions { margin-top: auto; padding: 100rpx 48rpx 0; }
+.login-page__actions { margin-top: auto; padding: 54rpx 36rpx 0; }
 .login-page__consent { display: flex; align-items: center; min-height: 72rpx; gap: 10rpx; color: #737575; font-size: 12px; line-height: 36rpx; }
 .login-page__checkbox { flex: none; transform: scale(.76); transform-origin: center; }
 .login-page__consent-copy { flex: 1; min-width: 0; }
@@ -43,7 +44,7 @@
 .login-page__back::after, .login-page__button::after, .login-page__cancel::after, .login-page__experience-button::after { border: 0; }
 .login-page .login-page__button { min-height: 106rpx; margin-top: 24rpx; padding: 20rpx 24rpx !important; color: #fff; background: #c2412d; border-radius: 18rpx; font-size: 34rpx; font-weight: 650; line-height: 48rpx; }
 .login-page__button-icon { width: 52rpx; height: 52rpx; margin-right: 18rpx; }
-.login-page__button:active { background: #e84b28; }
+.login-page__button:active { background: #8d2e24; }
 .login-page .login-page__button--disabled { color: #fff; background: #ed9b86; }
 .login-page__cancel { min-height: 88rpx; margin-top: 28rpx; padding: 12rpx; color: #547b36; background: transparent; font-size: 28rpx; font-weight: 600; line-height: 42rpx; }
 .login-page__cancel--disabled, .login-page__back--disabled { opacity: .5; }
@@ -51,7 +52,7 @@
 .login-page__inline-error { display: block; color: #b44732; font-size: 23rpx; line-height: 36rpx; }
 .login-page__error { margin: 12rpx 0; padding: 20rpx 24rpx; color: #b44732; background: #fff1ec; border-radius: 16rpx; font-size: 24rpx; line-height: 36rpx; }
 .login-page__dev-zone { margin-top: 36rpx; padding: 24rpx; color: #626b5d; background: #f6f7f0; border-radius: 16rpx; font-size: 22rpx; line-height: 34rpx; }
-.login-page__experience-button { min-height: 80rpx; margin-top: 16rpx; color: #547b36; background: #fffefd; font-size: 27rpx; }
+.login-page__experience-button { min-height: 80rpx; margin-top: 16rpx; color: #547b36; background: var(--canvas); font-size: 27rpx; }
 @media (max-height: 700px) {
   .login-page__actions { padding-top: 54rpx; }
   .login-page__cancel { margin-top: 16rpx; }
@@ -59,3 +60,6 @@
 }
 
 .login-page__phone-copy {display:block;margin:12rpx 0;color:#697269;font-size:24rpx;line-height:1.7;}.login-page .login-page__retry {width:100%!important;margin:16rpx 0 0!important;padding:10rpx 0!important;background:transparent;color:#3f6b35;font-size:24rpx;line-height:1.6;}.login-page__retry::after {border:0;}
+
+.login-page__title{overflow-wrap:anywhere}
+.login-page .login-page__button--disabled{color:#62544d;background:#eedfd6}

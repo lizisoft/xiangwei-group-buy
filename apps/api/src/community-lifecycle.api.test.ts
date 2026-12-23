@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, InjectOptions } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { MemoryStore } from "./modules/core/store.js";
-import type { PaymentProvider } from "./modules/payments/payment-provider.js";
+import { MockPaymentProvider, type PaymentProvider } from "./modules/payments/payment-provider.js";
 import { CampaignService } from "./modules/campaigns/campaign-service.js";
 import { NoopCampaignScheduler } from "./modules/campaigns/campaign-scheduler.js";
 import { OrderService } from "./modules/orders/order-service.js";
+import { CommunityOperationsService } from "./modules/fulfillment/community-operations-service.js";
+import { LedgerService } from "./modules/finance/ledger-service.js";
+import { PaymentService } from "./modules/payments/payment-service.js";
+import { NotificationService } from "./modules/notifications/notification-service.js";
+import { DisabledSubscriptionMessageProvider } from "./modules/notifications/wechat-subscription-provider.js";
 
 const admin = { "x-demo-user-id": "admin", "x-demo-role": "SUPER_ADMIN" };
 const customer = { "x-demo-user-id": "customer", "x-demo-role": "USER" };
@@ -141,9 +146,9 @@ describe("community group-buying API lifecycle", () => {
     return { areaId, pointId, skuId, campaignId, deliveryPlanId };
   }
 
-  async function createSecondPickupCampaign(fixture: Fixture): Promise<Fixture> {
+  async function createSecondPickupCampaign(fixture: Fixture, pointNumber = 2, retailPriceCents = 1900): Promise<Fixture> {
     const point = await inject({ method: "POST", url: "/api/v1/admin/pickup-points", headers: admin, payload: {
-      serviceAreaId: fixture.areaId, name: "西门社区自提点", address: "西门社区服务站 2 号",
+      serviceAreaId: fixture.areaId, name: pointNumber === 2 ? "西门社区自提点" : `西门社区自提点 ${pointNumber}`, address: `西门社区服务站 ${pointNumber} 号`,
       businessHours: "09:00-20:00", pickupInstructions: "请出示核销码", latitude: 39.9,
       longitude: 116.4, contactName: "王店长", contactPhone: "13800000003", capacityPerDay: 300,
       photoUrl: "https://example.com/west-pickup.jpg",
@@ -158,7 +163,7 @@ describe("community group-buying API lifecycle", () => {
       estimatedArrivalStartAt: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
       estimatedArrivalEndAt: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
       minTotalQuantity: 1, failureAction: "CANCEL_AND_REFUND",
-      items: [{ catalogSkuId: fixture.skuId, retailPriceCents: 1900, sellableQuantity: 20 }],
+      items: [{ catalogSkuId: fixture.skuId, retailPriceCents, sellableQuantity: 20 }],
     } });
     expect(campaign.statusCode, campaign.body).toBe(201);
     const campaignId = campaign.json().data.id as string;
@@ -591,7 +596,11 @@ describe("community group-buying API lifecycle", () => {
   it("creates an idempotent multi-point checkout and pays its independent orders once", async () => {
     const paymentProvider: PaymentProvider = {
       name: "wechat",
-      initiate: async (order) => ({ providerPaymentId: "prepay-batch", clientPayload: { package: `prepay_id=${order.orderNo}` }, providerContext: { outTradeNo: order.orderNo } }),
+      initiate: async (order) => {
+        expect(order.items.map((item) => item.quantity)).toEqual([2, 3]);
+        expect(order.totalCents).toBe(8700);
+        return { providerPaymentId: "prepay-batch", clientPayload: { package: `prepay_id=${order.orderNo}` }, providerContext: { outTradeNo: order.orderNo } };
+      },
       parseNotification: (rawBody) => {
         const value = JSON.parse(rawBody) as { eventId: string; type: string; orderNo: string; providerPaymentId: string; amountCents: number };
         return { ...value, bodyHash: rawBody };
@@ -634,13 +643,29 @@ describe("community group-buying API lifecycle", () => {
     await store.saveUser({ id: "other-customer", wechatOpenId: "openid-other", status: "ACTIVE", createdAt: new Date().toISOString() });
     const otherCustomerStatus = await inject({ method: "GET", url: `/api/v1/order-checkouts/${value.checkoutBatch.id}`, headers: { "x-demo-user-id": "other-customer", "x-demo-role": "USER" } });
     expect(otherCustomerStatus.statusCode).toBe(404);
+    const resolve = (tradeNo: string, headers?: Record<string, string>) => inject({
+      method: "GET", url: `/api/v1/orders/by-trade-no?tradeNo=${encodeURIComponent(tradeNo)}`, headers,
+    });
+    expect((await resolve(value.checkoutBatch.outTradeNo)).statusCode).toBe(401);
+    const batchTarget = await resolve(value.checkoutBatch.outTradeNo, customer);
+    expect(batchTarget.json().data).toEqual({ resource: "checkout", id: value.checkoutBatch.id });
+    expect(batchTarget.headers["cache-control"]).toBe("private, no-store");
+    const singleTarget = await resolve(value.orders[0].orderNo, customer);
+    expect(singleTarget.json().data).toEqual({ resource: "order", id: value.orders[0].id });
+    const otherTarget = await resolve(value.checkoutBatch.outTradeNo, { "x-demo-user-id": "other-customer", "x-demo-role": "USER" });
+    const missingTarget = await resolve("HB170000000000000000000", customer);
+    expect(otherTarget.statusCode).toBe(404);
+    expect(missingTarget.statusCode).toBe(404);
+    expect(otherTarget.json().code).toBe(missingTarget.json().code);
+    expect((await resolve(value.checkoutBatch.outTradeNo + "\n", customer)).statusCode).toBe(404);
+    expect((await inject({ method: "GET", url: `/api/v1/orders/${value.orders[0].id}`, headers: customer })).statusCode).toBe(200);
     const missingStatus = await inject({ method: "GET", url: "/api/v1/order-checkouts/00000000-0000-4000-8000-000000000000", headers: customer });
     expect(missingStatus.statusCode).toBe(404);
     const replay = await inject({ method: "POST", url: "/api/v1/order-checkouts", headers, payload });
     expect(replay.statusCode, replay.body).toBe(201);
     expect(replay.json().data.checkoutBatch.id).toBe(value.checkoutBatch.id);
     expect(replay.json().data.orders.map((order: { id: string }) => order.id)).toEqual(value.orders.map((order: { id: string }) => order.id));
-    const payment = await inject({ method: "POST", url: `/api/v1/order-checkouts/${value.checkoutBatch.id}/pay`, headers: customer });
+    const payment = await inject({ method: "POST", url: `/api/v1/order-checkouts/${value.checkoutBatch.id}/pay`, headers: customer, payload: {} });
     expect(payment.statusCode, payment.body).toBe(200);
     const callback = { eventId: "multi-pickup-payment-event", type: "TRANSACTION.SUCCESS", orderNo: value.checkoutBatch.outTradeNo, providerPaymentId: "wechat-batch-transaction", amountCents: 8700 };
     const wrongAmount = await inject({ method: "POST", url: "/api/v1/payments/wechat/notify", payload: { ...callback, eventId: "multi-pickup-wrong-amount", amountCents: 8701 } });
@@ -948,6 +973,376 @@ describe("community group-buying API lifecycle", () => {
           quantities.short + quantities.damaged > 0 ? "现场已登记差异" : null,
       },
     ],
+  });
+
+  it("keeps home shipments private and validates the quoted amount and matching delivery evidence", async () => {
+    await app.close();
+    app = await buildApp({
+      config: loadConfig({ NODE_ENV: "test", HOME_DELIVERY_RATES_CENTS: '{"110101":500}' }),
+      store,
+    });
+    const fixture = await createOpenCampaign();
+    const orderInput = {
+      campaignId: fixture.campaignId,
+      serviceAreaId: fixture.areaId,
+      pickupPointId: fixture.pointId,
+      items: [{ skuId: fixture.skuId, quantity: 1 }],
+      fulfillment: {
+        method: "HOME",
+        expectedTotalCents: 2000,
+        address: { regionCode: "110101", recipient: "测试收件人", phone: "13800000001", addressLine: "演示街 1 号 1 单元" },
+      },
+    };
+    const create = (expectedTotalCents: number, regionCode = "110101") => inject({
+      method: "POST", url: "/api/v1/orders", headers: { ...customer, "idempotency-key": "new-home-order" },
+      payload: { ...orderInput, fulfillment: { ...orderInput.fulfillment, expectedTotalCents,
+        address: { ...orderInput.fulfillment.address, regionCode } } },
+    });
+    expect((await create(1500)).statusCode).toBe(409);
+    expect((await create(2000, "130626")).statusCode).toBe(409);
+    const response = await create(2000);
+    expect(response.statusCode, response.body).toBe(201);
+    const order = response.json().data;
+    expect(order.totalCents).toBe(2000);
+    expect(order.homeDelivery.shippingFeeCents).toBe(500);
+    expect((await create(2000)).json().data.id).toBe(order.id);
+    const pay = await inject({ method: "POST", url: `/api/v1/orders/${order.id}/pay/mock-confirm`, headers: customer });
+    expect(pay.statusCode, pay.body).toBe(200);
+    expect((await inject({
+      method: "GET", url: `/api/v1/orders/${order.id}`,
+      headers: { ...customer, "x-demo-user-id": "different-buyer" },
+    })).body).not.toContain("演示街");
+    expect((await inject({ method: "GET", url: "/api/v1/admin/orders", headers: admin })).body).not.toContain("演示街");
+
+    const pickup = await createAndPayOrder(fixture, 1);
+    await closeCampaign(fixture.campaignId);
+    const batch = await dispatchCampaign(fixture);
+    await addPickupManager("manager-a", fixture.pointId);
+    const arrived = await inject({
+      method: "POST", url: `/api/v1/admin/community/dispatch-batches/${batch}/arrival`,
+      headers: { "x-demo-user-id": "manager-a", "x-demo-role": "PICKUP_MANAGER" },
+      payload: arrivalPayload(fixture.skuId, { received: 1, short: 0, damaged: 0 }),
+    });
+    expect(arrived.statusCode, arrived.body).toBe(200);
+    expect((await store.getOrder(pickup.id))?.status).toBe("READY_FOR_PICKUP");
+    expect((await store.getOrder(order.id))?.status).toBe("ALLOCATING");
+    expect((await inject({ method: "GET", url: `/api/v1/pickup-code?orderId=${order.id}`, headers: customer })).statusCode).toBe(409);
+    const lookup = await inject({
+      method: "GET", url: `/api/v1/pickup/orders/lookup?deliveryPlanId=${fixture.deliveryPlanId}&orderNo=${order.orderNo}`,
+      headers: { "x-demo-user-id": "manager-a", "x-demo-role": "PICKUP_MANAGER" },
+    });
+    expect(lookup.statusCode, lookup.body).toBe(404);
+    const labels = await inject({ method: "GET", url: `/api/v1/admin/campaigns/${fixture.campaignId}/packing-labels`, headers: admin });
+    expect(labels.json().data.find((label: { orderId: string }) => label.orderId === order.id))
+      .toMatchObject({ pickupPointName: "配送到家", pickupPointId: null, fulfillmentMethod: "HOME" });
+    expect(labels.body).not.toContain("演示街");
+    const tracking = { carrier: "测试承运方", trackingNumber: "TEST0000123" };
+    const shipmentUrl = `/api/v1/admin/orders/${order.id}/home-shipment`;
+    const unauthorized = await inject({
+      method: "POST", url: shipmentUrl, headers: customer, payload: tracking,
+    });
+    expect(unauthorized.statusCode).toBe(403);
+    const registered = await inject({ method: "POST", url: shipmentUrl, headers: admin, payload: tracking });
+    expect(registered.statusCode, registered.body).toBe(200);
+    const confirm = (trackingNumber: string) => inject({
+      method: "POST", url: `/api/v1/admin/orders/${order.id}/home-delivery-confirmation`,
+      headers: admin, payload: { ...tracking, trackingNumber, evidenceReference: "test-proof" },
+    });
+    expect((await confirm("WRONG0123")).statusCode).toBe(409);
+    const delivered = await confirm(tracking.trackingNumber);
+    expect(delivered.statusCode, delivered.body).toBe(200);
+    expect((await confirm(tracking.trackingNumber)).json().data.deliveredAt).toBe(delivered.json().data.deliveredAt);
+    expect((await store.getOrder(order.id))?.status).toBe("COMPLETED");
+    expect(await store.listCommunityPickupReceiptsByOrder(order.id)).toEqual([]);
+  });
+
+  it("can register a paid home-only shipment without dispatching a pickup truck", async () => {
+    await app.close();
+    app = await buildApp({
+      config: loadConfig({ NODE_ENV: "test", HOME_DELIVERY_RATES_CENTS: '{"110101":500}' }), store,
+    });
+    const fixture = await createOpenCampaign();
+    const options = await inject({ method: "GET", url: "/api/v1/fulfillment/home-options", headers: customer });
+    expect(options.json().data).toEqual([{ regionCode: "110101", label: "北京市 / 东城区", shippingFeeCents: 500 }]);
+    const created = await inject({
+      method: "POST", url: "/api/v1/orders", headers: { ...customer, "idempotency-key": randomUUID() },
+      payload: { campaignId: fixture.campaignId, serviceAreaId: fixture.areaId, pickupPointId: fixture.pointId,
+        items: [{ skuId: fixture.skuId, quantity: 1 }],
+        fulfillment: {
+          method: "HOME", expectedTotalCents: 2000,
+          address: { regionCode: "110101", recipient: "测试收件人", phone: "13800000001", addressLine: "演示街一号楼" },
+        },
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const order = created.json().data;
+    const paid = await inject({ method: "POST", url: `/api/v1/orders/${order.id}/pay/mock-confirm`, headers: customer });
+    expect(paid.statusCode, paid.body).toBe(200);
+    await closeCampaign(fixture.campaignId);
+    const tracking = { carrier: "测试承运方", trackingNumber: "TEST0000123" };
+    const registration = await inject({
+      method: "POST", url: `/api/v1/admin/orders/${order.id}/home-shipment`, headers: admin, payload: tracking,
+    });
+    expect(registration.statusCode, registration.body).toBe(200);
+    expect((await store.getCampaign(fixture.campaignId))?.status).toBe("FULFILLING");
+    expect((await store.getOrder(order.id))?.status).toBe("IN_TRANSIT");
+    expect((await store.listDispatchBatches()).some((batch) => batch.campaignId === fixture.campaignId)).toBe(false);
+    const report = (clientRequestId: string, headers = customer) => inject({
+      method: "POST", url: `/api/v1/orders/${order.id}/quality-cases`, headers,
+      payload: { clientRequestId, items: [{ catalogSkuId: fixture.skuId, quantity: 1, reason: "QUALITY_CLAIM", description: "收到的商品有破损" }] },
+    });
+    const key = randomUUID();
+    expect((await report(key)).statusCode).toBe(409);
+    const confirmation = await inject({
+      method: "POST", url: `/api/v1/admin/orders/${order.id}/home-delivery-confirmation`,
+      headers: admin, payload: { ...tracking, evidenceReference: "test-delivered" },
+    });
+    expect(confirmation.statusCode, confirmation.body).toBe(200);
+    expect((await store.getCampaign(fixture.campaignId))?.status).toBe("COMPLETED");
+    const read = () => inject({ method: "GET", url: `/api/v1/orders/${order.id}`, headers: customer });
+    const view = await read();
+    const deliveredAt = confirmation.json().data.deliveredAt;
+    expect(view.body).not.toContain("test-delivered");
+    expect(view.json().data).toMatchObject({
+      qualityDeadlineAt: new Date(Date.parse(deliveredAt) + 86400000).toISOString(), pickupReceipts: [],
+      items: [{ qualityEligibleQuantity: 1, pickedUpQuantity: 0 }],
+    });
+    expect((await report(key, { ...customer, "x-demo-user-id": "another" })).statusCode).toBe(404);
+    const registered = await report(key);
+    expect(registered.statusCode, registered.body).toBe(201);
+    const id = registered.json().data.id;
+    expect(registered.json().data.items[0]).toMatchObject({ pickupReceiptId: null, homeDeliveredAt: deliveredAt });
+    expect((await report(key)).json().data.id).toBe(id);
+    expect((await report(randomUUID())).statusCode).toBe(400);
+    expect((await read()).json().data.items[0].qualityEligibleQuantity).toBe(0);
+    const act = (step: string, role: string, payload?: Record<string, unknown>) => inject({
+      method: "POST", url: `/api/v1/admin/quality-cases/${id}/${step}`,
+      headers: { "x-demo-user-id": role, "x-demo-role": role }, ...(payload ? { payload } : {}),
+    });
+    expect((await act("refund", "USER")).statusCode).toBe(403);
+    expect((await act("refund", "FINANCE")).statusCode).toBe(409);
+    expect((await act("accept", "CUSTOMER_SERVICE", { note: "已核实破损" })).json().data.status).toBe("ACCEPTED");
+    expect((await act("decision", "OPERATOR", { approved: true, note: "批准退商品款" })).json().data.status).toBe("REFUNDING");
+    const queue = await inject({ method: "GET", url: "/api/v1/admin/quality-cases", headers: admin });
+    expect((await read()).json().data.items[0]).toMatchObject({ refundAmountCents: 1500, refundStatus: "PENDING" });
+    expect(queue.json().data[0]).toMatchObject({ homeDeliveredAt: deliveredAt, refundAmountCents: 1500 });
+    for (const secret of ["test-delivered", "演示街", "13800000001", tracking.trackingNumber]) expect(queue.body).not.toContain(secret);
+    for (let i = 0; i < 2; i++) expect((await act("refund", "FINANCE")).json().data.status).toBe("RESOLVED");
+    expect(await store.listPartialRefundsByOrder(order.id)).toEqual([expect.objectContaining({ amountCents: 1500, status: "SUCCEEDED" })]);
+    expect((await read()).json().data).toMatchObject({
+      status: "COMPLETED", totalCents: 2000, pickupReceipts: [],
+      items: [{ refundedQuantity: 1, refundedAmountCents: 1500, pickedUpQuantity: 0, qualityEligibleQuantity: 0 }],
+    });
+  });
+
+  it("charges one normalized-address shipping fee and refunds exactly the captured batch total", async () => {
+    await app.close();
+    app = await buildApp({
+      config: loadConfig({ NODE_ENV: "test", HOME_DELIVERY_RATES_CENTS: '{"110101":501}' }),
+      store,
+    });
+    const first = await createOpenCampaign();
+    const second = await createSecondPickupCampaign(first);
+    const address = { regionCode: "110101", recipient: "测试人", phone: "13800000001", addressLine: "测试街 1 号" };
+    const group = (fixture: Fixture, expectedTotalCents: number, deliveryAddress = address) => ({
+      campaignId: fixture.campaignId, serviceAreaId: fixture.areaId, pickupPointId: fixture.pointId,
+      items: [{ skuId: fixture.skuId, quantity: 1 }],
+      fulfillment: { method: "HOME", expectedTotalCents, address: deliveryAddress },
+    });
+    const groups = [group(first, 2001), group(second, 2401, {
+      ...address, recipient: " 测试人 ", addressLine: "测试街　１  号", phone: "１３８　０００００００１",
+    })];
+    const create = (key: string, payload: Record<string, unknown>) => inject({
+      method: "POST", url: "/api/v1/order-checkouts", payload, headers: { ...customer, "idempotency-key": key },
+    });
+    expect((await create(randomUUID(), { groups })).statusCode).toBe(409);
+    expect((await create(randomUUID(), { groups, expectedTotalCents: 4402 })).statusCode).toBe(409);
+    expect((await store.getCampaignItem(first.campaignId, first.skuId))?.reservedQuantity).toBe(0);
+    const key = randomUUID();
+    const payload = { groups, expectedTotalCents: 3901 };
+    const created = await create(key, payload);
+    expect(created.statusCode, created.body).toBe(201);
+    const { checkoutBatch, orders } = created.json().data;
+    expect(checkoutBatch.totalCents).toBe(3901);
+    expect(orders).toEqual([
+      expect.objectContaining({ totalCents: 1721, homeDelivery: expect.objectContaining({ shippingFeeCents: 221, address: expect.objectContaining(address) }) }),
+      expect.objectContaining({ totalCents: 2180, homeDelivery: expect.objectContaining({ shippingFeeCents: 280, address: expect.objectContaining(address) }) }),
+    ]);
+    const replay = await create(key, payload);
+    expect(replay.json().data.checkoutBatch.id).toBe(checkoutBatch.id);
+    const separate = await create(randomUUID(), payload);
+    expect(separate.statusCode, separate.body).toBe(201);
+    expect(separate.json().data.checkoutBatch.totalCents).toBe(3901);
+    expect(separate.json().data.checkoutBatch.id).not.toBe(checkoutBatch.id);
+    const payPath = `/api/v1/order-checkouts/${checkoutBatch.id}/pay`;
+    const prepay = await inject({ method: "POST", url: payPath, headers: customer });
+    expect(prepay.statusCode, prepay.body).toBe(200);
+    expect(await store.getPaymentBatchByCheckoutBatch(checkoutBatch.id)).toMatchObject({ amountCents: 3901 });
+    const confirmed = await inject({ method: "POST", url: `${payPath}/mock-confirm`, headers: customer });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    for (const [index, order] of orders.entries()) {
+      const refundPath = `/api/v1/orders/${order.id}/cancel`;
+      expect((await inject({ method: "POST", url: refundPath, headers: customer })).statusCode).toBe(409);
+      const base = `/api/v1/admin/community/orders/${order.id}/cancellation`;
+      const register = (role: string, reason: string) => inject({ method: "POST", url: `${base}/register`,
+        headers: { "x-demo-user-id": role, "x-demo-role": role }, payload: { reason } });
+      expect((await register("USER", "异常登记")).statusCode).toBe(403);
+      expect((await register("FINANCE", "异常登记")).statusCode).toBe(403);
+      expect((await register("CUSTOMER_SERVICE", " ")).statusCode).toBe(400);
+      const request = await register("CUSTOMER_SERVICE", "商品供应异常");
+      expect(request.json().data.status).toBe("PENDING_REVIEW");
+      expect((await register("CUSTOMER_SERVICE", "商品供应异常")).json().data.id).toBe(request.json().data.id);
+      const execute = () => inject({ method: "POST", url: `${base}/refund`, headers: admin });
+      expect((await execute()).statusCode).toBe(409);
+      expect(await store.getOrderRefundByOrder(order.id)).toBeNull();
+      const review = await inject({ method: "POST", url: `${base}/review`, headers: admin, payload: { approved: true, note: "确认异常" } });
+      expect(review.json().data.status).toBe("APPROVED_WAITING_FINANCE");
+      const refunded = await execute();
+      expect(refunded.statusCode, refunded.body).toBe(200);
+      const refund = await store.getOrderRefundByOrder(order.id);
+      expect(refund).toMatchObject({ amountCents: index === 0 ? 1721 : 2180, status: "SUCCEEDED" });
+      await inject({ method: "POST", url: refundPath, headers: customer });
+      expect(await store.getOrderRefundByOrder(order.id)).toEqual(refund);
+    }
+  });
+
+  it("keeps fees separate for different shipping addresses and zero for pickup", async () => {
+    await app.close();
+    app = await buildApp({
+      config: loadConfig({ NODE_ENV: "test", HOME_DELIVERY_RATES_CENTS: '{"110101":501}' }),
+      store,
+    });
+    const first = await createOpenCampaign();
+    const second = await createSecondPickupCampaign(first);
+    const third = await createSecondPickupCampaign(first, 3, 1500);
+    const group = (fixture: Fixture) => ({
+      campaignId: fixture.campaignId, serviceAreaId: fixture.areaId, pickupPointId: fixture.pointId,
+      items: [{ skuId: fixture.skuId, quantity: 1 }],
+    });
+    const home = (fixture: Fixture, expectedTotalCents: number, addressLine: string) => ({
+      ...group(fixture),
+      fulfillment: {
+        method: "HOME", expectedTotalCents,
+        address: { regionCode: "110101", recipient: "测试人", phone: "13800000001", addressLine },
+      },
+    });
+    const create = (groups: unknown[], expectedTotalCents: number) => inject({
+      method: "POST", url: "/api/v1/order-checkouts", payload: { groups, expectedTotalCents },
+      headers: { ...customer, "idempotency-key": randomUUID() },
+    });
+    const mixed = await create([home(first, 2001, "测试街 1 号"), home(second, 2401, "测试街 2 号"), group(third)], 5902);
+    expect(mixed.statusCode, mixed.body).toBe(201);
+    expect(mixed.json().data.orders.map((order: { homeDelivery?: { shippingFeeCents: number } }) =>
+      order.homeDelivery?.shippingFeeCents ?? 0)).toEqual([501, 501, 0]);
+
+    const combined = await create([home(first, 2001, "测试街 1 号"), home(third, 2001, "测试街 1 号"), home(second, 2401, "测试街 1 号")], 5401);
+    expect(combined.statusCode, combined.body).toBe(201);
+    expect(combined.json().data.orders.map((order: { homeDelivery: { shippingFeeCents: number } }) =>
+      order.homeDelivery.shippingFeeCents)).toEqual([154, 153, 194]);
+  });
+
+  it("keeps home addresses out of single and batch cancellation audit records", async () => {
+    await app.close();
+    app = await buildApp({
+      config: loadConfig({ NODE_ENV: "test", HOME_DELIVERY_RATES_CENTS: '{"110101":500}' }),
+      store,
+    });
+    const fixture = await createOpenCampaign();
+    const second = await createSecondPickupCampaign(fixture);
+    const address = { regionCode: "110101", recipient: "个人地址回归收件人", phone: "13700112233", addressLine: "个人地址回归街道小区 2 栋 5 室" };
+    const input = (value: Fixture, expectedTotalCents = 2000) => ({
+      campaignId: value.campaignId, serviceAreaId: value.areaId, pickupPointId: value.pointId,
+      items: [{ skuId: value.skuId, quantity: 1 }],
+      fulfillment: { method: "HOME", expectedTotalCents, address },
+    });
+    const create = (url: string, payload: unknown) => inject({
+      method: "POST", url, payload: payload as Record<string, unknown>,
+      headers: { ...customer, "idempotency-key": randomUUID() },
+    });
+    const single = await create("/api/v1/orders", input(fixture));
+    expect(single.statusCode, single.body).toBe(201);
+    const batch = await create("/api/v1/order-checkouts", { expectedTotalCents: 3900, groups: [input(fixture), input(second, 2400)] });
+    expect(batch.statusCode, batch.body).toBe(201);
+    const singleId = single.json().data.id as string;
+    const batchOrderId = batch.json().data.orders[0].id as string;
+    const batchView = await inject({ method: "GET", url: `/api/v1/orders/${batchOrderId}`, headers: customer });
+    expect(batchView.json().data.checkoutBatch).toMatchObject({ orderCount: 2, status: "PENDING_PAYMENT" });
+    const addressView = await inject({ method: "GET", url: `/api/v1/admin/orders/${singleId}`, headers: admin });
+    expect(addressView.json().data.homeDelivery.address).toMatchObject(address);
+    for (const id of [singleId, batchOrderId]) {
+      const cancelled = await inject({ method: "POST", url: `/api/v1/orders/${id}/cancel`, headers: customer });
+      expect(cancelled.statusCode, cancelled.body).toBe(200);
+    }
+    const logs = await store.listAuditLogs(500);
+    for (const id of [singleId, batchOrderId]) {
+      expect(logs.find((entry) => entry.resourceId === id && entry.action === "ORDER_CANCELLED_BY_USER")).toMatchObject({
+        beforeData: { status: "PENDING_PAYMENT" }, afterData: { status: "CANCELLED" },
+      });
+    }
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(address.recipient);
+    expect(serialized).not.toContain(address.phone);
+    expect(serialized).not.toContain(address.addressLine);
+  });
+
+  it("confirms at 48h once while retaining the code and deduplicating actual pickups", async () => {
+    await app.close();
+    app = await buildApp({ config: loadConfig({ NODE_ENV: "test", PICKUP_AUTO_CONFIRM_48H: "true" }), store });
+    const fixture = await createOpenCampaign();
+    const first = await createAndPayOrder(fixture, 2);
+    const second = await createAndPayOrder(fixture, 1);
+    await closeCampaign(fixture.campaignId);
+    const batch = await dispatchCampaign(fixture);
+    await addPickupManager("manager-a", fixture.pointId);
+    const pointHeaders = { "x-demo-user-id": "manager-a", "x-demo-role": "PICKUP_MANAGER" };
+    const arrived = await inject({
+      method: "POST", url: `/api/v1/admin/community/dispatch-batches/${batch}/arrival`,
+      headers: pointHeaders, payload: arrivalPayload(fixture.skuId, { received: 3, short: 0, damaged: 0 }),
+    });
+    expect(arrived.statusCode, arrived.body).toBe(200);
+    const window = (await store.getCommunityPickupWindowForUpdate(first.id))!;
+    expect(Date.parse(window.autoConfirmAt!) - Date.parse(window.arrivedAt)).toBe(48 * 60 * 60_000);
+    const operations = new CommunityOperationsService(
+      store, new PaymentService(store, new MockPaymentProvider(), new LedgerService()),
+      new NotificationService(store, new DisabledSubscriptionMessageProvider(true)),
+    );
+    const count = () => inject({
+      method: "GET", url: `/api/v1/admin/pickup-order-counts?campaignId=${fixture.campaignId}`, headers: admin,
+    });
+    const pickupCode = (orderId: string) => inject({
+      method: "GET", url: `/api/v1/pickup-code?orderId=${orderId}`, headers: customer,
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.parse(window.autoConfirmAt!) - 60_000);
+      await operations.reconcilePickupDeadlines();
+      expect((await store.getCommunityPickupWindowForUpdate(first.id))?.status).toBe("ACTIVE");
+      vi.setSystemTime(Date.parse(window.autoConfirmAt!));
+      await operations.reconcilePickupDeadlines();
+      await operations.reconcilePickupDeadlines();
+      expect((await store.getCommunityPickupWindowForUpdate(first.id))?.status).toBe("HELD");
+      expect((await store.getOrder(first.id))?.status).toBe("READY_FOR_PICKUP");
+      expect(await store.listCommunityPickupReceiptsByOrder(first.id)).toEqual([]);
+      expect((await count()).json().data.groups).toEqual([]);
+      for (const order of [first, second]) {
+        const code = await pickupCode(order.id);
+        expect(code.statusCode, code.body).toBe(200);
+        const registered = await inject({
+          method: "POST", url: "/api/v1/pickup/verify", headers: pointHeaders,
+          payload: {
+            orderId: order.id, deliveryPlanId: fixture.deliveryPlanId, code: code.json().data.code,
+            pickupRequestId: randomUUID(), items: [{ catalogSkuId: fixture.skuId, quantity: 1 }],
+          },
+        });
+        expect(registered.statusCode, registered.body).toBe(200);
+      }
+      expect((await pickupCode(first.id)).statusCode).toBe(200);
+      expect((await pickupCode(second.id)).statusCode).toBe(409);
+      expect((await count()).json().data.groups[0]).toMatchObject({
+        pickupPointId: fixture.pointId, count: 1,
+        customers: [{ orderNumbers: [first.orderNo, second.orderNo] }],
+      });
+    } finally { vi.useRealTimers(); }
   });
 
   it("limits arrival confirmation to an assigned pickup manager and opens normal arrivals for pickup", async () => {
@@ -1627,17 +2022,11 @@ describe("community group-buying API lifecycle", () => {
       headers: customer,
       payload: { reason: "截单前取消并原路退款" },
     });
-    expect(directRefund.statusCode, directRefund.body).toBe(200);
-    expect(directRefund.json().data.status).toBe("DIRECT_REFUNDING");
-    expect((await store.getOrder(directPaid.id))?.status).toBe("REFUNDED");
-    expect(
-      (
-        await inject({
-          method: "GET",
-          url: `/api/v1/campaigns/${pendingFixture.campaignId}`,
-        })
-      ).json().data.paidQuantity,
-    ).toBe(0);
+    expect(directRefund.statusCode, directRefund.body).toBe(409);
+    expect((await store.getOrder(directPaid.id))?.status).toBe("PAID_WAITING_CLOSE");
+    expect(await store.getOrderRefundByOrder(directPaid.id)).toBeNull();
+    expect(await store.getCommunityCancellationRequestByOrderForUpdate(directPaid.id)).toBeNull();
+    expect((await store.getCampaignItem(pendingFixture.campaignId, pendingFixture.skuId))?.reservedQuantity).toBe(1);
 
     const fixture = await createOpenCampaign();
     const paid = await createAndPayOrder(fixture, 1);
@@ -1649,14 +2038,19 @@ describe("community group-buying API lifecycle", () => {
       headers: customer,
       payload: { reason: "截单后因临时出差无法领取" },
     });
-    expect(requested.statusCode, requested.body).toBe(200);
-    expect(requested.json().data.status).toBe("PENDING_REVIEW");
-    await inject({
-      method: "POST",
-      url: `/api/v1/orders/${rejectedOrder.id}/cancel`,
-      headers: customer,
-      payload: { reason: "希望取消但已进入统一备货" },
-    });
+    expect(requested.statusCode, requested.body).toBe(409);
+    for (const id of [paid.id, rejectedOrder.id]) {
+      const entry = await inject({
+        method: "POST", url: `/api/v1/admin/community/orders/${id}/cancellation/register`,
+        headers: admin, payload: { reason: "平台核实供货异常" },
+      });
+      expect(entry.json().data.status).toBe("PENDING_REVIEW");
+      const buyerView = await inject({ method: "GET", url: `/api/v1/orders/${id}`, headers: customer });
+      expect(buyerView.body).not.toContain("平台核实供货异常");
+      const staffView = await inject({ method: "GET", url: `/api/v1/admin/orders/${id}`, headers: admin });
+      expect(staffView.json().data.cancellation.reason).toBe("平台核实供货异常");
+      expect((await inject({ method: "POST", url: `/api/v1/orders/${id}/cancel`, headers: customer })).statusCode).toBe(409);
+    }
     const rejected = await inject({
       method: "POST",
       url: `/api/v1/admin/community/orders/${rejectedOrder.id}/cancellation/review`,
@@ -1687,7 +2081,7 @@ describe("community group-buying API lifecycle", () => {
         headers: admin,
       })
     ).json().data as Array<{ orderId: string; status: string }>;
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(2);
     expect(requests.find((value) => value.orderId === paid.id)?.status).toBe(
       "REFUNDED",
     );

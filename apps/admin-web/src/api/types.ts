@@ -185,6 +185,11 @@ export interface Order {
   deliveryPlanId: string;
   status: string;
   totalCents: number;
+  homeDelivery?: {
+    shippingFeeCents: number;
+    address?: { regionName: string; recipient: string; phone: string; addressLine: string };
+    shipment: { carrier: string; trackingNumber: string; submittedAt: string; deliveredAt: string | null } | null;
+  };
   consumerNumber?: number | null;
   maskedPhone?: string | null;
   phoneNumber?: string;
@@ -323,6 +328,7 @@ export interface DispatchBatch {
   createdAt: string;
 }
 export interface QualityCase {
+  homeDeliveredAt?: string | null;
   id: string;
   orderId: string;
   orderNo: string | null;
@@ -420,7 +426,8 @@ export interface FulfillmentException {
 export interface PackingLabel {
   orderId: string;
   orderNo: string;
-  pickupPointId: string;
+  pickupPointId: string | null;
+  fulfillmentMethod?: "HOME" | "PICKUP";
   pickupPointName: string | null;
   paidAt: string;
   items: Array<{

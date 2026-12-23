@@ -27,9 +27,8 @@ type ReleaseDeployments = Partial<Record<'trial' | 'release', MiniProgramDeploym
 type DevelopmentMode = 'remote' | 'local';
 
 /**
- * CI or the pre-upload step generates this gitignored module from release secrets.
- * It deliberately does not exist in a fresh checkout, so fake production hosts can
- * never silently be uploaded.
+ * A generated private module may configure subscription templates or a trial endpoint.
+ * Without it, remote builds use the approved public origin with subscriptions disabled.
  */
 let releaseDeployments: ReleaseDeployments = {};
 let developmentMode: DevelopmentMode = 'remote';
@@ -122,21 +121,21 @@ export function resolveDeployment(environment: string): MiniProgramDeployment {
     throw new Error('未知的小程序运行环境，已拒绝启动');
   }
   const key: DeploymentKey = environment;
-  if (developmentConfigInvalid && (key === 'develop' || key === 'local')) {
-    throw new Error('开发环境 deployment.local.ts 配置无效，已拒绝启动');
+  if (developmentConfigInvalid) {
+    throw new Error('deployment.local.ts 配置无效，已拒绝启动');
   }
-  const deployment = key === 'develop' ? develop : key === 'local' ? localDevelop : releaseDeployments[key];
+  const deployment = key === 'develop' ? develop : key === 'local' ? localDevelop : releaseDeployments[key] ?? { ...remoteDevelop, subscriptionTemplates: [] };
   const host = deployment?.apiBaseUrl.match(/^https:\/\/([^/:?#]+)/i)?.[1]?.toLowerCase() ?? '';
   const isStaffOrUniformHost = host === 'liziqi.icu' || host === 'admin.liziqi.icu';
   const isReleaseTarget = deployment?.apiBaseUrl.replace(/\/$/, '').toLowerCase() === remoteDevelop.apiBaseUrl;
   const isPlaceholderHost = host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.example.com') || host.endsWith('.example.org') || host.endsWith('.example.net') || host === 'example.invalid' || host.endsWith('.example.invalid') || host.endsWith('.invalid');
   const hasPlaceholderTemplate = deployment?.subscriptionTemplates.some((item) => !item.templateId.trim() || /(?:example|approved-(?:trial|release)-)/i.test(item.templateId)) ?? true;
-  const requiredTypes: NotificationType[] = ['SITE_CONFIRMED', 'VEHICLE_DISPATCHED', 'ARRIVED', 'PARTIAL_REFUND', 'PICKUP_DEADLINE', 'PICKUP_EXPIRED', 'CAMPAIGN_POSTPONED'];
-  const configuredTypes = new Set(deployment?.subscriptionTemplates.map((item) => item.type) ?? []);
-  const uniqueTemplateIds = new Set(deployment?.subscriptionTemplates.map((item) => item.templateId) ?? []);
-  const hasCompleteSemanticMap = requiredTypes.every((type) => configuredTypes.has(type));
-  if (!deployment || (key !== 'develop' && key !== 'local' && (deployment.authMode !== 'wechat' || !/^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/|$)/i.test(deployment.apiBaseUrl) || isStaffOrUniformHost || (key === 'release' && !isReleaseTarget) || isPlaceholderHost || !hasCompleteSemanticMap || uniqueTemplateIds.size !== 5 || !validSubscriptionMap(deployment.subscriptionTemplates) || hasPlaceholderTemplate))) {
-    throw new Error('上传体验版或正式版前，请生成 deployment.local.ts，填入乡味集备案 HTTPS 域名（正式版使用 saas.liziqi.icu），并用五类已审核模板完整映射七类订单事件。');
+  const invalidSubscriptions = deployment.subscriptionTemplates.length > 0 &&
+    (hasPlaceholderTemplate || !validSubscriptionMap(deployment.subscriptionTemplates));
+  if (key !== 'develop' && key !== 'local' &&
+    (deployment.authMode !== 'wechat' || !/^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/|$)/i.test(deployment.apiBaseUrl) ||
+      isStaffOrUniformHost || (key === 'release' && !isReleaseTarget) || isPlaceholderHost || invalidSubscriptions)) {
+    throw new Error('deployment.local.ts 必须使用乡味集合法 HTTPS 域名和微信登录。启用订阅时须提供五类已审核模板，未启用时请保留空列表。');
   }
   return {
     ...deployment,

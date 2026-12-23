@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type PaymentCallbacks = { success?: () => void; fail?: (error: { errMsg?: string }) => void };
+type PaymentCallbacks = { success?: () => void; fail?: (error: { errMsg?: string; errno?: number }) => void };
 
 describe("payment client callback classification", () => {
   let api: { initiatePayment: ReturnType<typeof vi.fn>; initiateCheckoutPayment: ReturnType<typeof vi.fn>; mockPay: ReturnType<typeof vi.fn>; mockPayCheckout: ReturnType<typeof vi.fn> };
@@ -41,9 +41,40 @@ describe("payment client callback classification", () => {
 
     const failed = payOrder("order-1");
     await Promise.resolve();
-    requestPayment?.fail?.({ errMsg: "requestPayment:fail service unavailable" });
+    requestPayment?.fail?.({ errMsg: "requestPayment:fail sign error" });
     await expect(failed).resolves.toBe("failed");
     expect(api.initiatePayment).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not call the wallet if single- or multi-order prepay is rejected", async () => {
+    api.initiatePayment.mockRejectedValueOnce(new Error("403"));
+    api.initiateCheckoutPayment.mockRejectedValueOnce(new Error("403"));
+    const { payOrder, payOrderCheckout } = await import("./payment");
+    await expect(payOrder("order-1")).resolves.toBe("prepay-failed");
+    await expect(payOrderCheckout("checkout-1")).resolves.toBe("prepay-failed");
+    expect(wx.requestPayment).not.toHaveBeenCalled();
+  });
+
+  it("separates an explicit WeChat permission denial from an ambiguous network failure", async () => {
+    const { payOrderCheckout } = await import("./payment");
+    const denied = payOrderCheckout("checkout-1");
+    await Promise.resolve();
+    requestPayment?.fail?.({ errMsg: "requestPayment:fail no permission" });
+    await expect(denied).resolves.toBe("unsupported");
+    const deniedByCode = payOrderCheckout("checkout-1");
+    await Promise.resolve();
+    requestPayment?.fail?.({ errno: 102, errMsg: "requestPayment:fail jsapi has no permission; appId=not-disclosed" });
+    await expect(deniedByCode).resolves.toBe("unsupported");
+    const ambiguous = payOrderCheckout("checkout-1");
+    await Promise.resolve();
+    requestPayment?.fail?.({ errMsg: "requestPayment:fail network timeout" });
+    await expect(ambiguous).resolves.toBe("uncertain");
+    for (const errMsg of ["requestPayment:fail 支付失败：网络异常，结果待确认", "requestPayment:fail service unavailable"]) {
+      const attempt = payOrderCheckout("checkout-1");
+      await Promise.resolve();
+      requestPayment?.fail?.({ errMsg });
+      await expect(attempt).resolves.toBe("uncertain");
+    }
   });
 
   it("returns uncertain when the SDK never calls back and leaves no timer behind", async () => {

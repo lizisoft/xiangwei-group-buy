@@ -1,3 +1,4 @@
+import { showAppModal } from "../../utils/app-modal";
 import { cartGroupKey, clearCart, readCartGroups, removeCartLine, saveMultiCheckoutDraft, setCartGroupSelected, updateCartQuantity, type CartLine, type CartSnapshot } from '../../utils/cart';
 import { formatMoney } from '../../utils/format';
 import { readPickupPointSelection, type PickupPointSelection } from '../../utils/pickup-point';
@@ -6,7 +7,7 @@ import { compactPickupAddress } from '../../utils/pickup-label';
 import { loadServiceAreaContext } from '../../utils/service-area';
 import { PageLoadCoordinator } from '../../utils/page-load-guard';
 
-interface CartGroupView extends Omit<CartSnapshot, 'items'> {
+interface CartGroupView extends Pick<CartSnapshot, 'campaignTitle' | 'serviceAreaId' | 'pickupPointName' | 'pickupPointAddress'> {
   groupKey: string;
   selected: boolean;
   unavailable: boolean;
@@ -21,7 +22,7 @@ interface CartGroupView extends Omit<CartSnapshot, 'items'> {
 const areaLoad = new PageLoadCoordinator();
 let enabledAreaIds: Set<string> | null = null;
 
-function isGroupAvailable(group: CartSnapshot): boolean {
+function isGroupAvailable(group: Pick<CartSnapshot, 'serviceAreaId'>): boolean {
   return enabledAreaIds === null || enabledAreaIds.has(group.serviceAreaId);
 }
 
@@ -66,7 +67,10 @@ Page({
       const cents = group.items.reduce((sum, item) => sum + item.unitPriceCents * item.quantity, 0);
       const unavailable = !isGroupAvailable(group);
       return {
-        ...group,
+        campaignTitle: group.campaignTitle,
+        serviceAreaId: group.serviceAreaId,
+        pickupPointName: group.pickupPointName,
+        pickupPointAddress: group.pickupPointAddress,
         groupKey: key,
         selected: group.selected !== false && !unavailable,
         unavailable,
@@ -81,8 +85,7 @@ Page({
     const selected = groups.filter((group) => group.selected);
     const total = selected.reduce((sum, group) => sum + group.items.reduce((lineSum, item) => lineSum + item.unitPriceCents * item.quantity, 0), 0);
     const pickupPoint = readPickupPointSelection();
-    this.setData({
-      groups,
+    const view = {
       pickupPoint,
       pickupPointDisplayAddress: compactPickupAddress(pickupPoint?.name, pickupPoint?.address),
       count: groups.reduce((sum, group) => sum + group.itemCount, 0),
@@ -90,12 +93,38 @@ Page({
       selectedGroupCount: selected.length,
       selectedTotal: formatMoney(total),
       allSelected: selected.length > 0 && groups.every((group) => group.unavailable || group.selected),
-    });
+    };
+    const patch: Record<string, unknown> = {};
+    for (const key of Object.keys(view) as Array<keyof typeof view>) {
+      if (JSON.stringify(view[key]) !== JSON.stringify(this.data[key])) patch[key] = view[key];
+    }
+    const current = this.data.groups;
+    if (current.length !== groups.length || groups.some((group, index) => group.groupKey !== current[index]?.groupKey)) {
+      patch.groups = groups;
+    } else {
+      groups.forEach(({ items, ...group }, index) => {
+        const previous = current[index]!;
+        for (const key of Object.keys(group) as Array<keyof typeof group>) {
+          if (group[key] !== previous[key]) patch[`groups[${index}].${key}`] = group[key];
+        }
+        if (previous.items.length !== items.length || items.some((item, line) => item.skuId !== previous.items[line]?.skuId)) {
+          patch[`groups[${index}].items`] = items;
+        } else {
+          items.forEach((item, line) => {
+            for (const key of Object.keys(item) as Array<keyof typeof item>) {
+              if (item[key] !== previous.items[line]?.[key]) patch[`groups[${index}].items[${line}].${key}`] = item[key];
+            }
+          });
+        }
+      });
+    }
+    if (Object.keys(patch).length) this.setData(patch);
   },
   toggleGroup(event: WechatMiniprogram.BaseEvent) {
     const key = event.currentTarget.dataset.key as string;
     const group = this.data.groups.find((item) => item.groupKey === key);
-    if (group && !group.unavailable) setCartGroupSelected(key, !group.selected);
+    if (!group || group.unavailable) return;
+    setCartGroupSelected(key, !group.selected);
     this.refresh();
   },
   toggleAll() {
@@ -110,7 +139,7 @@ Page({
     const groupKey = event.currentTarget.dataset.key as string;
     const group = this.data.groups.find((item) => item.groupKey === groupKey);
     if (!group) return;
-    void wx.showModal({
+    void showAppModal({
       title: group.pickupPointName || "自提点地址",
       content: group.pickupPointAddress || "完整地址暂未提供，请联系平台客服确认",
       showCancel: false,
@@ -130,7 +159,7 @@ Page({
     this.refresh();
   },
   clearAll() {
-    void wx.showModal({ title: '清空购物车？', content: '所有团期和自提点的商品都将移除。', confirmText: '清空', confirmColor: '#d7472f', success: (result) => { if (result.confirm) { clearCart(); this.refresh(); } } });
+    void showAppModal({ title: '清空购物车？', content: '所有团期和自提点的商品都将移除。', confirmText: '清空', success: (result) => { if (result.confirm) { clearCart(); this.refresh(); } } });
   },
   checkout() {
     if (this.data.checkingAreas) return;

@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, verify } from "node:crypto";
+import { createCipheriv, generateKeyPairSync, sign, verify } from "node:crypto";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,9 +95,28 @@ describe("WeChat cancellation protocol", () => {
     fetchMock.mockResolvedValue(response(404, { code: "SYSTEM_ERROR" }));
     await expect(provider.queryPayment(reference)).rejects.toThrow();
   });
+  const refundRequest = { providerRefundNo: "RF-ORDER-1", outTradeNo: reference.outTradeNo, transactionId: "wx-transaction", amountCents: 450, totalCents: 1200 };
+  const refundBody = (patch: Record<string, unknown> = {}) => ({ refund_id: "wx-refund", out_refund_no: refundRequest.providerRefundNo, out_trade_no: refundRequest.outTradeNo, transaction_id: refundRequest.transactionId, status: "SUCCESS", amount: { refund: 450, total: 1200, currency: "CNY" }, ...patch });
+  it("keeps even a signed synchronous SUCCESS pending independent confirmation", async () => {
+    fetchMock.mockResolvedValue(response(200, refundBody()));
+    await expect(provider.refund(refundRequest)).resolves.toMatchObject({ status: "PROCESSING", providerRefundId: "wx-refund" });
+  });
+  it.each([
+    { out_refund_no: "wrong" }, { out_trade_no: "wrong" }, { transaction_id: "wrong" },
+    { amount: { refund: 451, total: 1200, currency: "CNY" } },
+    { amount: { refund: 450, total: 1201, currency: "CNY" } },
+    { amount: { refund: 450, total: 1200, currency: "USD" } },
+  ])("rejects signed refund acceptance with mismatched facts: %j", async (patch) => {
+    fetchMock.mockResolvedValue(response(200, refundBody(patch)));
+    await expect(provider.refund(refundRequest)).rejects.toThrow();
+  });
+  it("rejects a signed refund query for a different merchant refund", async () => {
+    fetchMock.mockResolvedValue(response(200, refundBody({ out_refund_no: "wrong" })));
+    await expect(provider.queryRefund(refundRequest)).rejects.toThrow();
+  });
   it.each([["SUCCESS", "SUCCEEDED"], ["PROCESSING", "PROCESSING"], ["CLOSED", "CLOSED"], ["ABNORMAL", "ABNORMAL"], ["FAIL", "FAILED"]] as const)("preserves provider refund state %s", async (providerStatus, expected) => {
-    fetchMock.mockResolvedValue(response(200, { refund_id: "wx-refund", status: providerStatus }));
-    await expect(provider.queryRefund({ providerRefundNo: "RF-ORDER-1" })).resolves.toEqual({ providerRefundId: "wx-refund", status: expected });
+    fetchMock.mockResolvedValue(response(200, refundBody({ status: providerStatus })));
+    await expect(provider.queryRefund({ providerRefundNo: "RF-ORDER-1" })).resolves.toMatchObject({ providerRefundId: "wx-refund", status: expected, originalPayment: { outTradeNo: reference.outTradeNo, transactionId: "wx-transaction", totalCents: 1200, refundCents: 450 } });
   });
   it("recognizes only RESOURCE_NOT_EXISTS as a safely retryable missing refund", async () => {
     fetchMock.mockResolvedValue(response(404, { code: "RESOURCE_NOT_EXISTS", message: "refund not found" }));
@@ -125,12 +144,85 @@ describe("WeChat cancellation protocol", () => {
   it("includes the local expiry in first JSAPI initiation", async () => {
     fetchMock.mockResolvedValue(response(200, { prepay_id: "test-prepay" }));
     const candidate = order();
+    candidate.items = [
+      { name: "橡皮 · 1块", quantity: 2 } as Order["items"][number],
+      { name: "苹果 · 1斤", quantity: 3 } as Order["items"][number],
+    ];
     await provider.initiate(candidate, "test-openid");
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
     expect(Date.parse(body.time_expire)).toBe(Date.parse(candidate.expiresAt));
+    expect(body.description).toBe("橡皮 · 1块 ×2、苹果 · 1斤 ×3");
+    expect(body.amount.total).toBe(candidate.totalCents);
+  });
+  it("limits the product description to complete UTF-8 characters", async () => {
+    fetchMock.mockResolvedValue(response(200, { prepay_id: "test-prepay" }));
+    const candidate = order();
+    candidate.items = [{ name: "苹果\n" + "🍎".repeat(100), quantity: 1 } as Order["items"][number]];
+    await provider.initiate(candidate, "test-openid");
+    const { description } = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(description).toBe("苹果 " + "🍎".repeat(30));
+    expect(Buffer.byteLength(description)).toBe(127);
   });
   it("does not silently extend a nearly expired order to WeChat's minimum payment window", async () => {
     await expect(provider.initiate(order(new Date(Date.now() + 30_000).toISOString()), "test-openid")).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+function notification(eventType: string, resource: unknown) {
+  const nonce = "test-nonce01";
+  const associatedData = eventType.startsWith("REFUND.") ? "refund" : "transaction";
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(config.apiV3Key), Buffer.from(nonce));
+  cipher.setAAD(Buffer.from(associatedData));
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(resource)), cipher.final(), cipher.getAuthTag()]);
+  const raw = JSON.stringify({
+    id: "notice-fixture",
+    event_type: eventType,
+    resource: { algorithm: "AEAD_AES_256_GCM", nonce, associated_data: associatedData, ciphertext: ciphertext.toString("base64") },
+  });
+  const signed = response(200, raw);
+  return { raw, headers: Object.fromEntries(signed.headers) };
+}
+
+describe("WeChat signed callbacks", () => {
+  const payment = queryBody("SUCCESS", { transaction_id: "wx-transaction", amount: { total: 1200, currency: "CNY" } });
+  const refund = { mchid: config.mchid, out_trade_no: reference.outTradeNo, transaction_id: "wx-transaction",
+    refund_id: "wx-refund", out_refund_no: "ORDER_REFUND_123", refund_status: "SUCCESS",
+    amount: { total: 1200, refund: 1, payer_refund: 0, payer_total: 1000 },
+  };
+  it("authenticates and decrypts a payment callback and keeps the gross amount", () => {
+    const { raw, headers } = notification("TRANSACTION.SUCCESS", payment);
+    expect(provider.parseNotification(raw, headers)).toMatchObject({
+      orderNo: reference.outTradeNo, providerPaymentId: "wx-transaction", amountCents: 1200,
+    });
+    expect(() => provider.parseNotification(raw + " ", headers)).toThrow("微信支付签名无效");
+    expect(() => provider.parseNotification(raw, { ...headers, "wechatpay-signature": "WECHATPAY/SIGNTEST/synthetic" })).toThrow("微信支付签名无效");
+    const badTimestamp = "not-a-timestamp";
+    const timestampSignature = sign("RSA-SHA256", Buffer.from(`${badTimestamp}\n${headers["wechatpay-nonce"]}\n${raw}\n`), platform.privateKey).toString("base64");
+    expect(() => provider.parseNotification(raw, { ...headers, "wechatpay-timestamp": badTimestamp, "wechatpay-signature": timestampSignature })).toThrow();
+  });
+  it.each([
+    { appid: "wrong-app" },
+    { mchid: "wrong-merchant" },
+    { trade_state: "NOTPAY" },
+    { amount: { total: 1200, currency: "USD" } },
+  ])("rejects validly signed payment for a mismatched identity, state or currency", (mismatch) => {
+    const { raw, headers } = notification("TRANSACTION.SUCCESS", { ...payment, ...mismatch });
+    expect(() => provider.parseNotification(raw, headers)).toThrow();
+  });
+  it("keeps the parent trade identity and gross refund amount for ledger validation", () => {
+    const { raw, headers } = notification("REFUND.SUCCESS", refund);
+    expect(provider.parseRefundNotification(raw, headers)).toMatchObject({
+      status: "SUCCEEDED", providerRefundId: "wx-refund", providerRefundNo: "ORDER_REFUND_123",
+      originalPayment: { outTradeNo: reference.outTradeNo, transactionId: "wx-transaction", totalCents: 1200, refundCents: 1 },
+    });
+  });
+  it.each([
+    { mchid: "wrong-merchant" },
+    { refund_status: "CLOSED" },
+    { amount: { total: 1200, refund: 1201 } },
+  ])("rejects signed refunds for inconsistent identity, state or amount", (mismatch) => {
+    const { raw, headers } = notification("REFUND.SUCCESS", { ...refund, ...mismatch });
+    expect(() => provider.parseRefundNotification(raw, headers)).toThrow();
   });
 });

@@ -30,7 +30,8 @@ describe("JSON command requests", () => {
         const success = options.success as
           | ((response: unknown) => void)
           | undefined;
-        success?.({ statusCode: 200, data: { data: {} } });
+        const isReadMarker = String(options.url).endsWith("/notifications/notification-1/read");
+        success?.(isReadMarker ? { statusCode: 204 } : { statusCode: 200, data: { data: {} } });
       }),
     });
 

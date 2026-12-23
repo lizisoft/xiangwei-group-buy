@@ -10,12 +10,20 @@ import { BusinessError } from "@hometown/domain";
 import { requireActor } from "../modules/auth/auth.js";
 import type { CommerceStore } from "../modules/core/store.js";
 import type { Order } from "../modules/core/types.js";
-import type { CommunityOperationsService } from "../modules/fulfillment/community-operations-service.js";
 import { buildOrderDeliveryViews } from "../modules/orders/order-read-model.js";
 import type { OrderService } from "../modules/orders/order-service.js";
 import type { PaymentService } from "../modules/payments/payment-service.js";
 import { ensureConsumerPublicNumbers } from "../modules/customers/consumer-directory-service.js";
 import { z } from "zod";
+import { confirmHomeDelivery, pickupPointOrderCounts, registerHomeShipment } from "../modules/orders/order-fulfillment-service.js";
+
+const shipmentSchema = z.object({
+  carrier: z.string().trim().min(1).max(40),
+  trackingNumber: z.string().trim().regex(/^[A-Za-z0-9-]{6,48}$/),
+}).strict();
+const deliveryEventSchema = shipmentSchema.extend({
+  evidenceReference: z.string().trim().min(1).max(100),
+}).strict();
 
 const consumerOrderPageQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(50).default(20),
@@ -43,7 +51,6 @@ export function registerOrderRoutes(
     store: CommerceStore;
     orders: OrderService;
     payments: PaymentService;
-    communityOperations: CommunityOperationsService;
     audit: Audit;
     rejectCommunityExternalEvidence(
       request: FastifyRequest,
@@ -58,24 +65,23 @@ export function registerOrderRoutes(
     store,
     orders,
     payments,
-    communityOperations,
     audit,
     rejectCommunityExternalEvidence,
   } = dependencies;
-  const views = async (values: Order[]) => {
-    const rows = await buildOrderDeliveryViews(store, values);
+  const views = async (values: Order[], source = store, serverTime?: string, audience: "customer" | "staff" = "customer") => {
+    const rows = await buildOrderDeliveryViews(source, values, serverTime, audience);
     return Promise.all(rows.map(async (row) => {
-      const batch = await store.getCheckoutBatchByOrder(row.id);
+      const batch = await source.getCheckoutBatchByOrder(row.id);
       return batch ? {
         ...row,
         checkoutBatch: { id: batch.id, totalCents: batch.totalCents, orderCount: batch.orderIds.length, status: batch.status, expiresAt: batch.expiresAt },
       } : row;
     }));
   };
-  const adminViews = async (values: Order[]) => {
+  const adminViews = async (values: Order[], showDeliveryAddress = false) => {
     await ensureConsumerPublicNumbers(store);
     const [rows, campaigns, points, users] = await Promise.all([
-      views(values),
+      views(values, store, undefined, "staff"),
       store.listCampaigns(),
       store.listPickupPoints(),
       store.getUsersByIds([...new Set(values.map((value) => value.userId))]),
@@ -89,11 +95,17 @@ export function registerOrderRoutes(
       const user = userById.get(row.userId);
       return {
         ...row,
+        ...(row.homeDelivery ? { homeDelivery: {
+          method: row.homeDelivery.method,
+          shippingFeeCents: row.homeDelivery.shippingFeeCents,
+          shipment: row.homeDelivery.shipment,
+          ...(showDeliveryAddress ? { address: row.homeDelivery.address } : {}),
+        } } : {}),
         consumerNumber: user?.consumerNumber ?? null,
         maskedPhone: user?.phoneNumber ? `${user.phoneNumber.slice(0, 3)}****${user.phoneNumber.slice(-4)}` : null,
         customerName: user?.displayName ?? null,
         campaignTitle: campaign?.title ?? null,
-        pickupPointName: point?.name ?? row.deliveryPlan?.siteName ?? null,
+        pickupPointName: row.homeDelivery ? "配送到家" : point?.name ?? row.deliveryPlan?.siteName ?? null,
         items: row.items.map((item) => {
           const snapshot = campaign?.items.find(
             (campaignItem) => campaignItem.catalogSkuId === item.skuId,
@@ -107,6 +119,11 @@ export function registerOrderRoutes(
       };
     });
   };
+
+  app.get("/api/v1/fulfillment/home-options", async (request) => {
+    requireActor(request, ["USER", "SUPER_ADMIN"]);
+    return { data: orders.homeDeliveryOptions() };
+  });
 
   app.post("/api/v1/orders/preview", async (request) => {
     const actor = requireActor(request, ["USER", "SUPER_ADMIN"]);
@@ -181,8 +198,8 @@ export function registerOrderRoutes(
             expiresAt: order.expiresAt,
             paidAt: order.paidAt,
             pickupPointId: order.deliveryPlan?.pickupPointId ?? null,
-            pickupPointName: order.deliveryPlan?.siteName ?? "自提点信息暂不可用",
-            pickupPointAddress: order.deliveryPlan?.address ?? "",
+            pickupPointName: (order.homeDelivery ? "配送到家" : order.deliveryPlan?.siteName) ?? "自提点信息暂不可用",
+            pickupPointAddress: (order.homeDelivery ? order.homeDelivery.address.regionName : order.deliveryPlan?.address) ?? "",
           })),
         },
       };
@@ -215,13 +232,26 @@ export function registerOrderRoutes(
     return { data: await views(await store.listOrdersByUser(actor.userId)) };
   });
 
+  app.get("/api/v1/orders/by-trade-no", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const actor = requireActor(request, ["USER", "SUPER_ADMIN"]);
+    const tradeNo = (request.query as { tradeNo?: unknown }).tradeNo;
+    const notFound = () => new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
+    if (typeof tradeNo !== "string" || tradeNo.length !== 23 || !/^H[TB][0-9]{13}[A-F0-9]{8}$/.test(tradeNo))
+      throw notFound();
+    const isBatch = tradeNo.startsWith("HB");
+    const order = isBatch ? await store.getCheckoutBatchByOutTradeNo(tradeNo) : await store.getOrderByNo(tradeNo);
+    if (!order || order.userId !== actor.userId) throw notFound();
+    return { data: { resource: isBatch ? "checkout" : "order", id: order.id } };
+  });
+
   app.get("/api/v1/orders/:id", async (request) => {
     const actor = requireActor(request, ["USER", "SUPER_ADMIN"]);
     const id = identifierSchema.parse((request.params as { id: string }).id);
     return store.readSnapshot(async (snapshot) => {
       const order = await orders.getForUser(id, actor.userId, snapshot);
       const serverTime = await snapshot.databaseNow();
-      return { data: { ...(await buildOrderDeliveryViews(snapshot, [order], serverTime))[0]!, serverTime } };
+      return { data: { ...(await views([order], snapshot, serverTime))[0]!, serverTime } };
     });
   });
 
@@ -236,7 +266,7 @@ export function registerOrderRoutes(
       id,
       request.body,
     );
-    const input = cancelOrderSchema.parse(request.body ?? {});
+    cancelOrderSchema.parse(request.body ?? {});
     if (before.status === "PENDING_PAYMENT") {
       const paid = await payments.reconcileBeforeCancellation(id, actor.userId);
       if (paid) {
@@ -251,19 +281,35 @@ export function registerOrderRoutes(
           "ORDER_CANCELLED_BY_USER",
           "ORDER",
           id,
-          before,
-          after,
+          { status: before.status },
+          { status: after.status },
         );
       return { data: (await views([after]))[0]! };
     }
-    return {
-      data: await communityOperations.requestCancellation(
-        id,
-        actor.userId,
-        input.reason ?? "用户申请取消",
-        request.id,
-      ),
-    };
+    if (before.status === "CANCELLED") return { data: (await views([before]))[0]! };
+    throw new BusinessError(
+      "INVALID_STATE_TRANSITION",
+      "付款后不能自助取消或退款，如遇异常请联系平台客服。",
+      409,
+    );
+  });
+
+  app.post("/api/v1/admin/orders/:id/home-shipment", async (request) => {
+    const actor = requireActor(request, ["OPERATOR", "SUPER_ADMIN"]);
+    const id = identifierSchema.parse((request.params as { id: string }).id);
+    return { data: await registerHomeShipment(store, id, shipmentSchema.parse(request.body), actor.userId, request.id) };
+  });
+
+  app.post("/api/v1/admin/orders/:id/home-delivery-confirmation", async (request) => {
+    const actor = requireActor(request, ["OPERATOR", "SUPER_ADMIN"]);
+    const id = identifierSchema.parse((request.params as { id: string }).id);
+    return { data: await confirmHomeDelivery(store, id, deliveryEventSchema.parse(request.body), actor.userId, request.id) };
+  });
+
+  app.get("/api/v1/admin/pickup-order-counts", async (request) => {
+    requireActor(request, ["OPERATOR", "FINANCE", "SUPER_ADMIN"]);
+    const campaignId = identifierSchema.parse((request.query as { campaignId: string }).campaignId);
+    return { data: await pickupPointOrderCounts(store, campaignId) };
   });
 
   app.get("/api/v1/admin/orders", async (request) => {
@@ -286,11 +332,13 @@ export function registerOrderRoutes(
   });
 
   app.get("/api/v1/admin/orders/:id", async (request) => {
-    requireActor(request, ["OPERATOR", "FINANCE", "CUSTOMER_SERVICE", "SUPER_ADMIN"]);
+    const actor = requireActor(request, ["OPERATOR", "FINANCE", "CUSTOMER_SERVICE", "SUPER_ADMIN"]);
     const id = identifierSchema.parse((request.params as { id: string }).id);
     const order = await store.getOrder(id);
     if (!order) throw new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
-    return { data: (await adminViews([order]))[0]! };
+    const showDeliveryAddress = actor.roles.includes("SUPER_ADMIN") ||
+      (actor.permissions ? actor.permissions.includes("logistics.edit") : actor.roles.includes("OPERATOR"));
+    return { data: (await adminViews([order], showDeliveryAddress))[0]! };
   });
 
   const searchAdminOrders = async (query: ReturnType<typeof adminOrderSearchQuerySchema.parse>) => {

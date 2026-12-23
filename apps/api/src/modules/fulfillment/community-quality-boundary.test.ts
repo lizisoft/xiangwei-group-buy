@@ -105,3 +105,37 @@ describe("quality window per pickup receipt", () => {
     ).rejects.toMatchObject({ code: "INVALID_STATE_TRANSITION" });
   });
 });
+
+describe("home delivery quality evidence and expiry", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("ignores any pickup records and needs a verified, non-future delivery", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(receiptAt));
+    const store = await fixture();
+    const order = (await store.getOrder("order"))!;
+    const service = new CommunityQualityService(store);
+    order.status = "COMPLETED";
+    order.homeDelivery = {
+      method: "HOME", shippingFeeCents: moneyCents(0),
+      address: { regionName: "东城区", regionCode: "110101", recipient: "测试", phone: "13800000000", addressLine: "演示地址" },
+      shipment: { carrier: "测试", trackingNumber: "TEST123", submittedAt: receiptAt, deliveredAt: receiptAt, deliveryEvidence: null },
+    };
+    await store.saveOrder(order);
+    const submit = (payload = input) => service.submit("order", "customer", payload, "request");
+    await expect(submit()).rejects.toMatchObject({ statusCode: 409 });
+    order.homeDelivery.shipment!.deliveryEvidence = "proof";
+    order.homeDelivery.shipment!.deliveredAt = "2026-08-21T08:00:01.000Z";
+    await store.saveOrder(order);
+    await expect(submit()).rejects.toMatchObject({ statusCode: 409 });
+    vi.setSystemTime(new Date("2026-08-22T08:00:00.999Z"));
+    const claim = await submit();
+    expect(claim.items[0]).toMatchObject({ pickupReceiptId: null, homeDeliveredAt: order.homeDelivery.shipment!.deliveredAt });
+    vi.setSystemTime(new Date("2026-08-22T08:00:01.000Z"));
+    await expect(submit({ ...input, clientRequestId: "second" })).rejects.toMatchObject({ statusCode: 409 });
+    expect((await submit()).id).toBe(claim.id);
+    await expect(submit({ ...input, items: [{ ...input.items[0]!, quantity: 2 }] })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    await service.accept(claim.id, "cs", "核实", "accept");
+    expect((await service.decide(claim.id, "ops", true, "同意", "approve")).status).toBe("REFUNDING");
+  });
+});

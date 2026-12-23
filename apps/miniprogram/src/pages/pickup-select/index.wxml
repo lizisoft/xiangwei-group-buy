@@ -1,8 +1,5 @@
 <view class="ui-view pickup-page">
-  <view class="ui-view pickup-page__intro">
-    <text class="ui-text">选择收货区域</text>
-    <text class="ui-text">先选择您方便领取货物的区县和固定自提点。下单前即可看到本团可用的自提点；预计到货时间会在订单中持续更新。</text>
-  </view>
+  <text wx:if="{{!loading && !error && areas.length > 1}}" class="pickup-page__intro">先选区县，再选自提点</text>
 
   <view wx:if="{{areas.length > 1}}" class="ui-view area-group">
     <view wx:for="{{areas}}" wx:key="id" class="ui-view point-row {{selectedAreaId === item.id ? 'point-row--selected' : ''}}" data-id="{{item.id}}" bindtap="chooseArea">
@@ -21,10 +18,11 @@
     <button class="ui-button state-card__action" bindtap="showInterest">登记开通意向</button>
   </view>
 
+
   <view wx:for="{{points}}" wx:key="id" class="ui-view area-group">
     <view class="ui-view point-row {{selectedId === item.id ? 'point-row--selected' : ''}}" data-id="{{item.id}}" bindtap="choosePoint">
       <view class="pickup-photo"><product-image src="{{item.photoUrl || ''}}" label="自提点照片" /></view>
-      <view class="ui-view point-row__copy"><text class="ui-text">{{item.name}}</text><text class="ui-text">{{item.address}}</text><text class="ui-text" wx:if="{{item.purchasable}}">本期可购</text><text class="ui-text" wx:if="{{item.distanceLabel}}">距您约 {{item.distanceLabel}}</text><text class="ui-text" wx:if="{{item.businessHours}}">营业时间：{{item.businessHours}}</text><text class="ui-text" wx:if="{{item.pickupInstructions}}">领取提示：{{item.pickupInstructions}}</text><text class="ui-text" wx:if="{{item.contactName || item.contactPhone}}">联系人：{{item.contactName || '点位负责人'}} {{item.contactPhone}}</text><view class="ui-view point-row__actions"><text class="ui-text" data-id="{{item.id}}" catchtap="openLocation">一键导航</text><text class="ui-text" data-id="{{item.id}}" catchtap="callPoint">拨打电话</text></view></view>
+      <view class="ui-view point-row__copy"><text class="ui-text">{{item.name}}</text><text class="ui-text">{{item.address}}</text><text class="ui-text" wx:if="{{item.purchasable}}">本期可购</text><text class="ui-text" wx:if="{{item.businessHours}}">营业时间：{{item.businessHours}}</text><text class="ui-text" wx:if="{{item.pickupInstructions}}">领取提示：{{item.pickupInstructions}}</text><text class="ui-text" wx:if="{{item.contactName || item.contactPhone}}">联系人：{{item.contactName || '点位负责人'}} {{item.contactPhone}}</text><view class="ui-view point-row__actions"><text class="ui-text" data-id="{{item.id}}" catchtap="openLocation">一键导航</text><text class="ui-text" data-id="{{item.id}}" catchtap="callPoint">拨打电话</text></view></view>
       <text class="ui-text point-row__check">{{selectedId === item.id ? '已选择' : '选择'}}</text>
     </view>
   </view>

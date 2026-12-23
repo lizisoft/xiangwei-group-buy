@@ -378,7 +378,7 @@ export function Campaigns({
         [
           `标签 ${index + 1}`,
           `订单号：${label.orderNo}`,
-          `自提点：${label.pickupPointName ?? label.pickupPointId}`,
+          label.fulfillmentMethod === "HOME" ? "履约：配送到家" : `自提点：${label.pickupPointName ?? label.pickupPointId}`,
           ...label.items.map((item) => `${item.name} × ${item.quantity}`),
         ].join("\n"),
       )

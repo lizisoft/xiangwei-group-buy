@@ -249,7 +249,7 @@ async function insertRecords(records: EntityRecord[]): Promise<void> {
   if (relations.length) {
     for (let offset = 0; offset < relations.length; offset += 500) {
       const batch = relations.slice(offset, offset + 500);
-      const values: unknown[] = batch.flatMap(([sourceCollection, sourceKey, relationName, targetKey]) => [
+      const values: (string | Buffer)[] = batch.flatMap(([sourceCollection, sourceKey, relationName, targetKey]) => [
         sourceCollection, sourceKey, createHash("sha256").update(sourceKey).digest(), relationName, targetKey,
         createHash("sha256").update(targetKey).digest(),
       ]);
@@ -259,7 +259,7 @@ async function insertRecords(records: EntityRecord[]): Promise<void> {
         values,
       );
       const tupleSql = batch.map(() => "(?,?,?,?)").join(",");
-      const tupleValues: unknown[] = batch.flatMap(([sourceCollection, sourceKey, relationName, targetKey]) => [
+      const tupleValues: (string | Buffer)[] = batch.flatMap(([sourceCollection, sourceKey, relationName, targetKey]) => [
         sourceCollection, createHash("sha256").update(sourceKey).digest(), relationName, createHash("sha256").update(targetKey).digest(),
       ]);
       const [stored] = await connection.execute<RowDataPacket[]>(

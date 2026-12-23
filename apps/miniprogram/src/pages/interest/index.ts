@@ -1,3 +1,4 @@
+import { showAppModal } from "../../utils/app-modal";
 import { api, AuthExpiredError, customerAuth, customerErrorMessage } from '../../utils/api';
 import { PRIVACY_NOTICE_VERSION } from '../../config/legal';
 import { navigateToCustomerLogin } from '../../utils/auth-navigation';
@@ -120,7 +121,7 @@ Page({
 
   withdraw(event: WechatMiniprogram.BaseEvent) {
     const id = String(event.currentTarget.dataset.id ?? '');
-    void wx.showModal({
+    void showAppModal({
       title: '撤回开通意向',
       content: '撤回后平台将停止按该意向联系你；依法需要的审计记录仍会保留。',
       confirmText: '确认撤回',
@@ -190,7 +191,7 @@ Page({
       const wasEditing = Boolean(this.data.editingId);
       this.cancelEdit();
       await this.loadInterests();
-      void wx.showModal({ title: wasEditing ? '更正成功' : '登记成功', content: wasEditing ? '尚未处理的开通意向已更新。' : '我们会结合当地稳定的收单和履约条件安排开通。后续进展将按照已批准的通知与隐私规则告知你。', showCancel: false, confirmText: '知道了' });
+      void showAppModal({ title: wasEditing ? '更正成功' : '登记成功', content: wasEditing ? '尚未处理的开通意向已更新。' : '我们会结合当地稳定的收单和履约条件安排开通。后续进展将按照已批准的通知与隐私规则告知你。', showCancel: false, confirmText: '知道了' });
     } catch (error) {
       if (error instanceof AuthExpiredError) {
         if (!isOwnedAuthExpiry(error, action, customerAuth.captureSessionEpoch()) || !actionCoordinator.isActive(action)) return;
@@ -199,7 +200,7 @@ Page({
         return;
       }
       if (!current()) return;
-      void wx.showModal({ title: '暂时无法提交', content: customerErrorMessage(error, '开通意向暂时无法提交，请稍后重试'), showCancel: false });
+      void showAppModal({ title: '暂时无法提交', content: customerErrorMessage(error, '开通意向暂时无法提交，请稍后重试'), showCancel: false });
     } finally {
       // Refreshing the list starts a new coordinator generation, but it is
       // still part of this successful submission. Clear the button state on

@@ -5,13 +5,28 @@ export const orderLineSchema = z.object({
   skuId: identifierSchema,
   quantity: z.int().min(1).max(999),
 });
+export const homeDeliveryAddressSchema = z.object({
+  regionCode: z.string().regex(/^\d{6}$/),
+  recipient: z.string().trim().min(1).max(40),
+  phone: z.string().trim().max(32).refine((value) => /^1[3-9]\d{9}$/.test(value.normalize("NFKC").replace(/\s/gu, ""))),
+  addressLine: z.string().trim().min(4).max(200),
+}).strict();
+export const homeDeliveryRequestSchema = z.object({
+  method: z.literal("HOME"),
+  address: homeDeliveryAddressSchema,
+  expectedTotalCents: z.int().positive(),
+}).strict();
+export type HomeDeliveryAddress = z.infer<typeof homeDeliveryAddressSchema>;
+
 export const orderRequestSchema = z.object({
   campaignId: identifierSchema,
   serviceAreaId: identifierSchema,
   pickupPointId: identifierSchema,
   items: z.array(orderLineSchema).min(1).max(100),
+  fulfillment: homeDeliveryRequestSchema.optional(),
 });
 export const multiOrderCheckoutSchema = z.object({
+  expectedTotalCents: z.int().positive().optional(),
   groups: z.array(orderRequestSchema).min(1).max(20).superRefine((groups, context) => {
     const keys = new Set<string>();
     groups.forEach((group, index) => {

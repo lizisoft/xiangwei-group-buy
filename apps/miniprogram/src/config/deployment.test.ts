@@ -18,9 +18,8 @@ describe('secure mini-program deployment configuration', () => {
     expect(resolveDeployment('local')).toMatchObject({ authMode: 'demo', demoLoginEnabled: true });
   });
 
-  it('fails closed for trial and release when generated production configuration is absent', () => {
-    expect(() => resolveDeployment('trial')).toThrow(/deployment\.local/);
-    expect(() => resolveDeployment('release')).toThrow(/deployment\.local/);
+  it.each(['trial', 'release'])('uses the verified remote origin with notifications off for %s without overrides', (environment) => {
+    expect(resolveDeployment(environment)).toMatchObject({ apiBaseUrl: 'https://saas.liziqi.icu', authMode: 'wechat', subscriptionTemplates: [], demoLoginEnabled: false });
   });
 
   it('only enables demo login for the explicit local HTTP targets', () => {

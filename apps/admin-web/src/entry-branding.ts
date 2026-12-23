@@ -1,5 +1,6 @@
-export function getEntryBranding(hostname: string) {
-  const pickup = hostname === "saas.liziqi.icu";
+export function getEntryBranding(hostname: string, pathname: string) {
+  const adminEntry = pathname === "/admin" || pathname.startsWith("/admin/");
+  const pickup = hostname === "saas.liziqi.icu" && !adminEntry;
   return {
     title: pickup ? "乡味集 · 点位工作台" : "乡味集 · 运营管理后台",
     storyTitle: pickup ? "乡味集 · 点位工作台" : "乡味集 · 运营管理后台",

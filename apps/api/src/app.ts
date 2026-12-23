@@ -199,6 +199,23 @@ export async function buildApp(
   const persistenceMode = await store.getPersistenceMode?.() ?? "LEGACY";
   const maintenanceMode = config.MAINTENANCE_MODE || persistenceMode === "PREPARED" ||
     (persistenceMode === "ENTITY" && !config.SINGLE_WRITER_CONFIRMED);
+  if (config.CATALOG_ADMIN_ONLY) {
+    const staffAuthPaths = new Set([
+      "/api/v1/auth/admin/challenge", "/api/v1/auth/admin/login", "/api/v1/auth/admin/session",
+      "/api/v1/auth/admin/reauthenticate", "/api/v1/auth/admin/complete-password-change", "/api/v1/auth/admin/logout",
+    ]);
+    const deploymentPaths = new Set(["/health/ready", "/health/reconciliation"]);
+    const simpleAdminPaths = new Set(["dashboard", "me/access", "me/change-password", "region-directory", "geo/search", "geo/reverse",
+      "service-areas", "pickup-points", "catalog/skus", "catalog/categories", "campaigns", "campaign-groups", "product-images", "product-detail-images"]);
+    const allowedResourcePath = /^(service-areas\/[^/]+\/order-status|pickup-points\/[^/]+|catalog\/categories\/[^/]+|campaigns\/[^/]+(?:\/open)?|campaign-groups\/[^/]+)$/;
+    app.addHook("onRequest", async (request, reply) => {
+      const path = request.url.split("?", 1)[0]!;
+      const resource = path.startsWith("/api/v1/admin/") ? path.slice("/api/v1/admin/".length) : "";
+      if (!(deploymentPaths.has(path) || staffAuthPaths.has(path) || simpleAdminPaths.has(resource) || allowedResourcePath.test(resource))) {
+        return reply.code(503).send({ code: "CATALOG_ADMIN_ONLY", message: "当前仅开放商品配置，交易尚未开通" });
+      }
+    });
+  }
   if (maintenanceMode) {
     app.addHook("onRequest", async (request, reply) => {
       if (request.url.startsWith("/health")) return;
@@ -221,13 +238,13 @@ export async function buildApp(
     );
   const campaigns = new CampaignService(store, scheduler);
   holder.campaigns = campaigns;
-  const orders = new OrderService(store, campaigns);
+  const orders = new OrderService(store, campaigns, config.PICKUP_AUTO_CONFIRM_48H, config.HOME_DELIVERY_RATES_CENTS);
   const ledger = new LedgerService();
   const subscription: SubscriptionMessageProvider =
     dependencies.subscriptionMessageProvider ??
-    (config.WECHAT_APP_ID && config.WECHAT_APP_SECRET
+    (!config.CATALOG_ADMIN_ONLY && config.WECHAT_SUBSCRIBE_ENABLED && config.WECHAT_APP_ID && config.WECHAT_APP_SECRET
       ? new WechatSubscriptionMessageProvider(config)
-      : new DisabledSubscriptionMessageProvider());
+      : new DisabledSubscriptionMessageProvider(!config.WECHAT_SUBSCRIBE_ENABLED));
   const notifications = new NotificationService(store, subscription);
   const fulfillment = new FulfillmentService(
     store,
@@ -242,8 +259,19 @@ export async function buildApp(
   );
   const communityQuality = new CommunityQualityService(store);
   const deliveryPlans = new DeliveryPlanService(store);
+  const unavailablePayment = () => {
+    throw new BusinessError("INVALID_STATE_TRANSITION", "支付尚未开放", 503);
+  };
+  const disabledPayments: PaymentProvider = {
+    name: "wechat",
+    initiate: unavailablePayment,
+    parseNotification: unavailablePayment,
+    refund: unavailablePayment,
+    queryRefund: unavailablePayment,
+    parseRefundNotification: unavailablePayment,
+  };
   const provider =
-    dependencies.paymentProvider ??
+    config.CATALOG_ADMIN_ONLY ? disabledPayments : dependencies.paymentProvider ??
     (config.PAYMENT_PROVIDER === "wechat"
       ? new WechatPaymentProvider({
           appId: config.WECHAT_APP_ID!,
@@ -625,6 +653,7 @@ export async function buildApp(
     adminAuthService,
     privacyNoticeVersion: config.PRIVACY_NOTICE_VERSION,
     webSessions, loginProtection,
+    staffLogoutOnly: config.CATALOG_ADMIN_ONLY,
   });
   const listPickupPointManagerDirectory = async (serviceAreaId?: string) => {
     const [points, assignments, staff] = await Promise.all([
@@ -667,7 +696,6 @@ export async function buildApp(
     store,
     orders,
     payments,
-    communityOperations,
     audit,
     rejectCommunityExternalEvidence: rejectExternalEvidence,
   });
@@ -755,6 +783,7 @@ export async function buildApp(
     communityOperations,
     notifications,
     maintenanceMode,
+    catalogAdminOnly: config.CATALOG_ADMIN_ONLY,
     persistenceMode,
   });
   await reconciliation.start();

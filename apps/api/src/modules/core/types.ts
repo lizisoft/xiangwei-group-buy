@@ -68,6 +68,24 @@ export interface OrderItem {
   refundedAmountCents: MoneyCents;
 }
 
+export interface HomeDelivery {
+  method: "HOME";
+  shippingFeeCents: MoneyCents;
+  address: {
+    regionCode: string;
+    regionName: string;
+    recipient: string;
+    phone: string;
+    addressLine: string;
+  };
+  shipment?: {
+    carrier: string;
+    trackingNumber: string;
+    submittedAt: string;
+    deliveredAt: string | null;
+    deliveryEvidence: string | null;
+  };
+}
 export interface Order {
   id: string;
   orderNo: string;
@@ -83,6 +101,8 @@ export interface Order {
   expiresAt: string;
   paidAt: string | null;
   pickedUpAt: string | null;
+  pickupAutoConfirm48h?: true;
+  homeDelivery?: HomeDelivery;
 }
 
 /** One atomic checkout containing independently fulfillable child orders. */
@@ -560,8 +580,11 @@ export interface CommunityPickupWindow {
   deliveryPlanId: string;
   arrivedAt: string;
   deadlineAt: string;
+  autoConfirmAt?: string;
+  autoConfirmedAt?: string;
   status:
     | "ACTIVE"
+    | "HELD"
     | "EXPIRED_PENDING"
     | "EXTENDED"
     | "REFUND_PENDING"
@@ -609,7 +632,8 @@ export type CommunityQualityReason =
 export interface CommunityQualityCaseItem {
   id: string;
   communityQualityCaseId: string;
-  pickupReceiptId: string;
+  pickupReceiptId: string | null;
+  homeDeliveredAt?: string;
   orderLineId: string;
   catalogSkuId: string;
   pickedUpQuantitySnapshot: number;

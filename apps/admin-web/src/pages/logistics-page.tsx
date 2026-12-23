@@ -62,7 +62,7 @@ export function Logistics({
     setDispatchError(null);
     if (dispatchReview && !reviewBlock) {
       void api.packingLabels(dispatchReview.campaignId).then((values) => {
-        if (!cancelled) setDispatchLabels(values);
+        if (!cancelled) setDispatchLabels(values.filter((label) => label.fulfillmentMethod !== "HOME"));
       }).catch((error: unknown) => {
         if (!cancelled) setDispatchLoadError(`无法核实本团待发货订单：${dispatchFailureText(error, mutationErrorText(error))}`);
       });

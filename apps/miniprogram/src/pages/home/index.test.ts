@@ -12,24 +12,27 @@ type HomePage = {
 
 const listCampaigns = vi.fn();
 const listProductCategories = vi.fn();
+const listHomepageBanners = vi.fn();
 const openLocation = vi.fn();
 const makePhoneCall = vi.fn();
 const showToast = vi.fn();
 
 vi.mock('../../utils/api', () => ({
-  api: { listCampaigns, listProductCategories },
+  api: { listCampaigns, listProductCategories, listHomepageBanners },
   customerErrorMessage: (error: unknown) =>
     error instanceof Error && error.message.includes('HTTP')
       ? '服务暂时不可用，请稍后重试'
       : '商品加载失败，请稍后重试',
 }));
 vi.mock('../../utils/service-area', () => ({
+  readServiceAreaSelection: () => wx.getStorageSync('selectedServiceArea') ?? null,
   loadServiceAreaContext: vi.fn(async () => ({
     areas: [],
     selected: { id: 'area-1', name: '示例区域', regionCode: 'CN-1', orderEnabled: true },
   })),
 }));
 vi.mock('../../utils/pickup-point', () => ({
+  readPickupPointSelection: () => wx.getStorageSync('selectedPickupPoint') ?? null,
   loadPickupPoints: vi.fn(async () => ({
     points: [{ id: 'point-1', serviceAreaId: 'area-1', name: '示例自提点', address: '示例地址', businessHours: '', pickupInstructions: '', latitude: 0, longitude: 0, contactName: '', contactPhone: '', status: 'ACTIVE', capacityPerDay: null }],
     selected: { id: 'point-1', serviceAreaId: 'area-1', name: '示例自提点', address: '示例地址', businessHours: '', pickupInstructions: '', latitude: 0, longitude: 0, contactName: '', contactPhone: '', status: 'ACTIVE', capacityPerDay: null },
@@ -51,10 +54,12 @@ describe('home remote-service recovery', () => {
   beforeEach(() => {
     vi.resetModules();
     listCampaigns.mockReset();
+    listHomepageBanners.mockReset().mockResolvedValue([]);
     listProductCategories.mockReset().mockResolvedValue([{ id: 'vegetables', name: '蔬菜', iconKey: 'leaf' }, { id: 'fresh', name: '鲜食', iconKey: 'basket' }]);
     openLocation.mockReset();
     makePhoneCall.mockReset();
     showToast.mockReset();
+    vi.mocked(loadServiceAreaContext).mockReset().mockResolvedValue({ areas: [], selected: { id: 'area-1', name: '示例区域', regionCode: 'CN-1', orderEnabled: true } as ServiceAreaDto });
     vi.mocked(loadPickupPoints).mockReset().mockResolvedValue({
       points: [{ id: 'point-1', serviceAreaId: 'area-1', name: '示例自提点', address: '示例地址', businessHours: '', pickupInstructions: '', latitude: 0, longitude: 0, contactName: '', contactPhone: '', status: 'ACTIVE', capacityPerDay: null }],
       selected: { id: 'point-1', serviceAreaId: 'area-1', name: '示例自提点', address: '示例地址', businessHours: '', pickupInstructions: '', latitude: 0, longitude: 0, contactName: '', contactPhone: '', status: 'ACTIVE', capacityPerDay: null },
@@ -142,6 +147,34 @@ describe('home remote-service recovery', () => {
     expect(page.data.campaigns).toHaveLength(2);
     expect(page.data.loading).toBe(false);
   });
+  it('shows the public catalog on first launch without choosing a pickup point or waiting for categories', async () => {
+    listCampaigns.mockResolvedValue([campaign]);
+    listProductCategories.mockImplementation(() => new Promise(() => {}));
+    vi.mocked(loadServiceAreaContext).mockResolvedValueOnce({ areas: [], selected: null });
+    const page = await loadPage();
+
+    await page.loadCampaigns.call(page);
+
+    expect(page.data.campaigns).toHaveLength(2);
+    expect(page.data.pickupPoint).toBeNull();
+    expect(page.data.error).toBe('');
+    expect(page.data.loading).toBe(false);
+    expect(loadPickupPoints).not.toHaveBeenCalled();
+  });
+
+  it('preserves public browsing and prompts retry when the saved pickup point cannot be loaded', async () => {
+    listCampaigns.mockResolvedValue([campaign]);
+    vi.mocked(loadPickupPoints).mockRejectedValueOnce(new Error('network'));
+    const page = await loadPage();
+
+    await page.loadCampaigns.call(page);
+
+    expect(page.data.campaigns).toHaveLength(2);
+    expect(page.data.pickupPoint).toBeNull();
+    expect(page.data.pickupContextUnavailable).toBe(true);
+    expect(page.data.error).toBe('');
+  });
+
   it('distinguishes unavailable service from a selected point awaiting its next campaign', async () => {
     listCampaigns.mockResolvedValue([]);
     vi.mocked(loadServiceAreaContext).mockResolvedValueOnce({ areas: [], selected: null });
@@ -180,9 +213,9 @@ describe('home remote-service recovery', () => {
     const page = await loadPage();
     await page.loadCampaigns.call(page);
     expect(page.data.allProducts).toEqual([]);
-    expect(page.data.categoryItems).toMatchObject([
+    await vi.waitFor(() => expect(page.data.categoryItems).toMatchObject([
       { value: '全部' }, { value: '水果' }, { value: '工具' },
-    ]);
+    ]));
   });
 
   it('uses live descriptions, real category icons, and the selected point campaign schedule in the home view', async () => {
@@ -191,11 +224,11 @@ describe('home remote-service recovery', () => {
     await page.loadCampaigns.call(page);
 
     expect((page.data.allProducts as Array<{ description: string }>)[0]?.description).toBe('雨后采收，口感清甜。');
-    expect(page.data.categoryItems).toMatchObject([
+    await vi.waitFor(() => expect(page.data.categoryItems).toMatchObject([
       { value: '全部', icon: '/assets/category-icon-all.png' },
       { value: '蔬菜', icon: '/assets/category-icon-leaf.png' },
       { value: '鲜食', icon: '/assets/category-icon-basket.png' },
-    ]);
+    ]));
     expect(page.data.heroCampaign).toMatchObject({
       title: '应季蔬菜团',
       cutoffAt: campaign.cutoffAt,
@@ -229,7 +262,36 @@ describe('home remote-service recovery', () => {
     expect(page.data.campaignGroups).toHaveLength(2);
   });
 
-  it('refreshes image bindings when switching a filtered category back to all products', async () => {
+  it('keeps products and the banner mounted while refreshing the same point and on failure', async () => {
+    const area = (await loadServiceAreaContext()).selected;
+    const point = (await loadPickupPoints('area-1')).selected;
+    vi.mocked(wx.getStorageSync).mockImplementation((key: string) => key === 'selectedServiceArea' ? area : point);
+    listCampaigns.mockResolvedValueOnce([campaign]);
+    listHomepageBanners.mockResolvedValueOnce([{ id: 'banner', imageUrl: '/api/v1/product-images/banner.webp', title: '精选' }]);
+    const page = await loadPage();
+    await page.loadCampaigns();
+    const beforeGroups = page.data.campaignGroups;
+    const beforeBanners = page.data.banners;
+    expect(beforeBanners).toHaveLength(1);
+    let reject!: (reason: Error) => void;
+    listCampaigns.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const refresh = page.loadCampaigns();
+    expect(page.loadCampaigns()).toBe(refresh);
+    expect(page.data).toMatchObject({ loading: false, campaignGroups: beforeGroups, banners: beforeBanners });
+    reject(new Error('HTTP 503'));
+    await refresh;
+    expect(page.data).toMatchObject({ loading: false, pickupContextUnavailable: true, campaignGroups: beforeGroups, banners: beforeBanners });
+
+    vi.mocked(wx.getStorageSync).mockImplementation((key: string) => key === 'selectedServiceArea' ? area : { ...point, id: 'point-2' });
+    vi.mocked(loadPickupPoints).mockResolvedValueOnce({ points: [], selected: { ...point, id: 'point-2' } as PickupPointDto });
+    listCampaigns.mockResolvedValueOnce([campaign]);
+    const switched = page.loadCampaigns();
+    expect(page.data).toMatchObject({ loading: true, campaignGroups: [], banners: [], pickupPoint: null });
+    await switched;
+    expect(page.data).toMatchObject({ loading: false, campaignGroups: [], pickupPoint: { id: 'point-2' } });
+  });
+
+  it('keeps image bindings stable when switching a filtered category back to all products', async () => {
     listCampaigns.mockResolvedValueOnce([campaign]);
     const page = await loadPage();
     await page.loadCampaigns.call(page);
@@ -240,11 +302,11 @@ describe('home remote-service recovery', () => {
     expect(page.data.campaigns).toHaveLength(1);
     expect((page.data.campaigns as Array<{ category: string }>)[0]?.category).toBe('鲜食');
     const filteredRefreshKey = page.data.imageRefreshKey;
-    expect(filteredRefreshKey).toBe((firstRefreshKey as number) + 1);
+    expect(filteredRefreshKey).toBe(firstRefreshKey);
 
     changeCategory.call(page, { currentTarget: { dataset: { category: '全部' } } });
     expect(page.data.campaigns).toHaveLength(2);
-    expect(page.data.imageRefreshKey).toBe((filteredRefreshKey as number) + 1);
+    expect(page.data.imageRefreshKey).toBe(filteredRefreshKey);
     expect((page.data.campaigns as Array<{ imageUrls: string[] }>).map((item) => item.imageUrls)).toEqual([
       [],
       [

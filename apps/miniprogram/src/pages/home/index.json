@@ -1,7 +1,7 @@
 {
   "navigationStyle": "custom",
-  "navigationBarTextStyle": "white",
-  "navigationBarBackgroundColor": "#e94338",
+  "navigationBarTextStyle": "black",
+  "navigationBarBackgroundColor": "#faf8f2",
   "navigationBarTitleText": "乡味集",
   "usingComponents": {
     "subscription-reminder": "/components/subscription-reminder/index"

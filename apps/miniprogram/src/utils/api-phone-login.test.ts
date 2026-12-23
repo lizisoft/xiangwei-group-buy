@@ -32,6 +32,29 @@ describe("WeChat phone binding login", () => {
   const respond = (request: RequestOptions, data: unknown, statusCode = 200) => request.success({ statusCode, data: { data } });
   const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 
+  it("accepts 204 only for notification read and rejects empty order and payment responses", async () => {
+    const { api, app, pending } = await load();
+    app.globalData.accessToken = "authorized-token";
+    storage.set("hometown-privacy-notice-version", PRIVACY_NOTICE_VERSION);
+    const mark = api.markNotificationRead("notification-1");
+    await tick();
+    expect(pending[0]!.data).toEqual({});
+    pending[0]!.success({ statusCode: 204, data: undefined });
+    await expect(mark).resolves.toBeUndefined();
+    const list = api.listOrders();
+    await tick();
+    pending[1]!.success({ statusCode: 200, data: undefined });
+    await expect(list).rejects.toThrow("服务响应异常");
+    const order = api.getOrder("order-1");
+    await tick();
+    pending[2]!.success({ statusCode: 204, data: undefined });
+    await expect(order).rejects.toThrow("服务响应异常");
+    const payment = api.initiatePayment("order-1");
+    await tick();
+    pending[3]!.success({ statusCode: 204, data: undefined });
+    await expect(payment).rejects.toThrow("服务响应异常");
+  });
+
   it("does not establish a session until phone authorization succeeds with a fresh identity code", async () => {
     const { customerAuth, pending, login } = await load();
     const first = customerAuth.loginWechat(PRIVACY_NOTICE_VERSION);

@@ -1,4 +1,5 @@
 <view class="ui-view login-page">
+  <view class="login-page__safe-top" style="height: {{navigationTop + navigationHeight + 8}}px" aria-hidden="true" />
   <view class="ui-view login-page__navigation" style="top: {{navigationTop}}px; height: {{navigationHeight}}px;">
     <button class="ui-button {{status === 'AUTHENTICATING' ? 'ui-disabled' : ''}} login-page__back {{status === 'AUTHENTICATING' ? 'login-page__back--disabled' : ''}}" bindtap="cancel" disabled="{{status === 'AUTHENTICATING'}}" aria-label="返回">
       <image class="ui-image login-page__back-icon" src="/assets/right-gray.png" mode="aspectFit" />

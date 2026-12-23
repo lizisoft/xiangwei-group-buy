@@ -492,7 +492,7 @@ export class CommunityFulfillmentService {
         );
       const fulfillmentOrders = new Set(
         (await store.listOrdersByCampaign(campaign.id))
-          .filter((order) => order.deliveryPlanId === plan.id &&
+          .filter((order) => !order.homeDelivery && order.deliveryPlanId === plan.id &&
             ["LOCKED", "ALLOCATING", "IN_TRANSIT", "READY_FOR_PICKUP"].includes(order.status))
           .map((order) => order.id),
       );
@@ -717,10 +717,11 @@ export class CommunityFulfillmentService {
               "销售明细已被并发更新，请刷新后重试",
               409,
             );
-        const deadline = this.pickupDeadline(now);
         for (const orderId of [...new Set(rows.map((row) => row.orderId))]) {
           const order = await store.getOrderForUpdate(orderId);
           if (!order || order.status !== "IN_TRANSIT") continue;
+          const autoConfirmAt = order.pickupAutoConfirm48h ? new Date(Date.parse(now) + 48 * 60 * 60_000).toISOString() : undefined;
+          const deadline = autoConfirmAt ?? this.pickupDeadline(now);
           order.status = transitionOrder(order.status, "READY_FOR_PICKUP");
           await store.saveOrderStatus(order);
           await store.savePickupCredential({
@@ -734,6 +735,7 @@ export class CommunityFulfillmentService {
             deliveryPlanId: plan.id,
             arrivedAt: now,
             deadlineAt: deadline,
+            ...(autoConfirmAt ? { autoConfirmAt } : {}),
             status: "ACTIVE",
             extensionCount: 0,
             extendedBy: null,
@@ -865,7 +867,6 @@ export class CommunityFulfillmentService {
         }
       }
       await store.saveFulfillmentAllocations(allocations);
-      const deadline = this.pickupDeadline(draft.createdAt);
       for (const orderId of [
         ...new Set(draft.items.map((item) => item.orderId)),
       ]) {
@@ -877,6 +878,8 @@ export class CommunityFulfillmentService {
           !own.some((item) => item.fulfilledQuantity)
         )
           continue;
+        const autoConfirmAt = order.pickupAutoConfirm48h ? new Date(Date.parse(this.now()) + 48 * 60 * 60_000).toISOString() : undefined;
+        const deadline = autoConfirmAt ?? this.pickupDeadline(draft.createdAt);
         order.status = transitionOrder(order.status, "READY_FOR_PICKUP");
         await store.saveOrderStatus(order);
         await store.savePickupCredential({
@@ -890,6 +893,7 @@ export class CommunityFulfillmentService {
           deliveryPlanId: draft.deliveryPlanId,
           arrivedAt: draft.createdAt,
           deadlineAt: deadline,
+          ...(autoConfirmAt ? { autoConfirmAt } : {}),
           status: "ACTIVE",
           extensionCount: 0,
           extendedBy: null,

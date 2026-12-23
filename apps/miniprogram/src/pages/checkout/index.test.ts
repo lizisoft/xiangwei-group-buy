@@ -11,7 +11,7 @@ type RequestOption = {
 type CheckoutPageInstance = {
   data: Record<string, unknown>;
   setData: (patch: Record<string, unknown>) => void;
-  loadMultiCheckout: (loadGuard: unknown) => Promise<void>;
+  loadMultiCheckout: (loadGuard: unknown, scope: string) => Promise<void>;
   submitMultiOrder: () => Promise<void>;
 };
 
@@ -19,10 +19,11 @@ type CheckoutPageDefinition = {
   data: Record<string, unknown>;
   onLoad: (this: CheckoutPageInstance, options: Record<string, string | undefined>) => void;
   loadCheckout: (this: CheckoutPageInstance) => Promise<void>;
-  loadMultiCheckout: (this: CheckoutPageInstance, loadGuard: unknown) => Promise<void>;
+  loadMultiCheckout: (this: CheckoutPageInstance, loadGuard: unknown, scope: string) => Promise<void>;
   submitMultiOrder: (this: CheckoutPageInstance) => Promise<void>;
   submitOrder: (this: CheckoutPageInstance) => Promise<void>;
   backToCart: (this: CheckoutPageInstance) => void;
+  chooseFulfillment: (this: CheckoutPageInstance, event: { currentTarget: { dataset: { method: string } } }) => Promise<void>;
 };
 
 function validCampaign() {
@@ -94,10 +95,11 @@ describe("checkout page guest/auth handoff", () => {
   });
 
   async function loadPage(
-    options: { createFailure?: boolean; paymentFailure?: boolean; multiCheckout?: boolean; mixedMultiCheckout?: boolean } = {},
+    options: { combinedShipping?: "valid" | "overcharge"; createFailure?: boolean; buyerNotEnabled?: boolean; paymentFailure?: boolean; multiCheckout?: boolean; mixedMultiCheckout?: boolean } = {},
   ) {
     const campaign = validCampaign();
     const requests: RequestOption[] = [];
+    let holdCampaign: ((request: RequestOption) => void) | undefined;
     const navigateTo = vi.fn(() => Promise.resolve());
     const redirectTo = vi.fn(() => Promise.resolve());
     const switchTab = vi.fn(() => Promise.resolve());
@@ -125,6 +127,12 @@ describe("checkout page guest/auth handoff", () => {
         requests.push(request);
         const path = request.url.replace(app.globalData.apiBaseUrl, "");
         if (path.startsWith("/api/v1/campaigns/")) {
+          if (holdCampaign) {
+            const hold = holdCampaign;
+            holdCampaign = undefined;
+            hold(request);
+            return;
+          }
           const pathParts = path.split("/");
           const campaignId = pathParts[pathParts.length - 1]!;
           request.success?.({ statusCode: 200, data: { data: {
@@ -157,7 +165,13 @@ describe("checkout page guest/auth handoff", () => {
             status: "ACTIVE",
             capacityPerDay: null,
           }] } });
+        } else if (path === "/api/v1/fulfillment/home-options") {
+          request.success?.({ statusCode: 200, data: { data: [{ regionCode: "110101", shippingFeeCents: 501 }] } });
         } else if (request.method === "POST" && path === "/api/v1/orders") {
+          if (options.buyerNotEnabled) {
+            request.success?.({ statusCode: 403, data: { code: "BUYER_NOT_ENABLED" } });
+            return;
+          }
           if (options.createFailure) {
             request.fail?.({ errMsg: "create service unavailable" });
             return;
@@ -181,7 +195,7 @@ describe("checkout page guest/auth handoff", () => {
         } else if (request.method === "POST" && path === "/api/v1/order-checkouts") {
           const data = request.data as { groups: Array<{ campaignId: string; serviceAreaId: string; pickupPointId: string; items: Array<{ skuId: string; quantity: number }> }> };
           request.success?.({ statusCode: 201, data: { data: {
-            checkoutBatch: { id: "batch-1", status: "PENDING_PAYMENT", totalCents: 2580, expiresAt: "2099-01-01T00:15:00.000Z" },
+            checkoutBatch: { id: "batch-1", status: "PENDING_PAYMENT", totalCents: options.combinedShipping === "valid" ? 5661 : options.combinedShipping === "overcharge" ? 6162 : 2580, expiresAt: "2099-01-01T00:15:00.000Z" },
             orders: data.groups.map((group, index) => ({
               id: `batch-order-${index + 1}`,
               orderNo: `BATCH-${index + 1}`,
@@ -189,10 +203,13 @@ describe("checkout page guest/auth handoff", () => {
               serviceAreaId: group.serviceAreaId,
               pickupPointId: group.pickupPointId,
               status: "PENDING_PAYMENT",
-              totalCents: 2580,
+              totalCents: 2580 + (options.combinedShipping === "valid" ? (index === 0 ? 251 : 250) : options.combinedShipping === "overcharge" ? 501 : 0),
+              ...(options.combinedShipping ? { homeDelivery: { shippingFeeCents: options.combinedShipping === "overcharge" ? 501 : (index === 0 ? 251 : 250) } } : {}),
               items: group.items.map((item) => ({ ...item, unitPriceCents: 1290, amountCents: item.quantity * 1290 })),
             })),
           } } });
+        } else if (path === "/api/v1/orders/batch-order-1/cancel") {
+          request.success?.({ statusCode: 200, data: { data: { status: "CANCELLED" } } });
         } else if (path === "/api/v1/order-checkouts/batch-1/pay") {
           request.success?.({ statusCode: 200, data: { data: { provider: "mock", status: "READY", clientPayload: {} } } });
         } else if (path === "/api/v1/order-checkouts/batch-1/pay/mock-confirm") {
@@ -224,12 +241,11 @@ describe("checkout page guest/auth handoff", () => {
     if (!registeredPage) throw new Error("checkout page was not registered");
     const page = registeredPage;
     const instance: CheckoutPageInstance = {
+      ...page,
       data: JSON.parse(JSON.stringify(page.data)) as Record<string, unknown>,
       setData(patch: Record<string, unknown>) {
         Object.assign(this.data, patch);
       },
-      loadMultiCheckout(loadGuard: unknown) { return page.loadMultiCheckout.call(instance, loadGuard as never); },
-      submitMultiOrder() { return page.submitMultiOrder.call(instance); },
     };
     if (options.multiCheckout) {
       const group = { ...validDraft(), source: "cart" as const, updatedAt: 12 };
@@ -266,6 +282,7 @@ describe("checkout page guest/auth handoff", () => {
     return {
       app,
       requests,
+      holdNextCampaign: (handler: (request: RequestOption) => void) => { holdCampaign = handler; },
       navigateTo,
       redirectTo,
       switchTab,
@@ -298,6 +315,41 @@ describe("checkout page guest/auth handoff", () => {
       source: "checkout",
       writeAction: "submit-order",
     });
+  });
+
+  it.each([false, true])("keeps the quote through a failed refresh, and blocks stale writes (multi=%s)", async (multiCheckout) => {
+    const { page, instance, requests, holdNextCampaign } = await loadPage({ multiCheckout });
+    storage.set("hometown-demo-customer-session", true);
+    await page.loadCheckout.call(instance);
+    expect(instance.data).toMatchObject({ hasSummary: true, total: "25.80" });
+
+    let held!: RequestOption;
+    holdNextCampaign((request) => { held = request; });
+    const refresh = page.loadCheckout.call(instance);
+    expect(instance.data).toMatchObject({ hasSummary: true, loading: true, total: "25.80" });
+    await page.submitOrder.call(instance);
+    held.fail?.({ errMsg: "request:fail network unavailable" });
+    await refresh;
+    expect(instance.data).toMatchObject({ hasSummary: true, loading: false, total: "25.80" });
+    expect(instance.data.error).not.toBe("");
+    await page.submitOrder.call(instance);
+    expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
+  });
+
+  it("discards a late quote when its draft was replaced without another page load", async () => {
+    const { page, instance, requests, holdNextCampaign } = await loadPage();
+    storage.set("hometown-demo-customer-session", true);
+    await page.loadCheckout.call(instance);
+    let held!: RequestOption;
+    holdNextCampaign((request) => { held = request; });
+    const refresh = page.loadCheckout.call(instance);
+    storage.set("checkoutDraft", { ...validDraft(), items: [{ ...validDraft().items[0]!, quantity: 1 }] });
+    held.success?.({ statusCode: 200, data: { data: validCampaign() } });
+    await refresh;
+    expect(instance.data).toMatchObject({ hasSummary: false, items: [], error: "结算内容已变更，请重新核对" });
+    await page.submitOrder.call(instance);
+    expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
+    expect(storage.get("checkoutDraft")).toMatchObject({ items: [{ quantity: 1 }] });
   });
 
   it("keeps an invalidated checkout recoverable through the cart without deleting its contents", async () => {
@@ -360,7 +412,7 @@ describe("checkout page guest/auth handoff", () => {
     expect(redirectTo).toHaveBeenCalledWith(expect.objectContaining({ url: "/pages/payment-result/index?resource=order&id=order-1&outcome=returned" }));
   });
 
-  it("keeps the created order, checkout draft and cart after an uncertain payment initiation", async () => {
+  it("keeps the created order, checkout draft and cart after a failed payment initiation", async () => {
     const { page, instance, requests, redirectTo, showModal } = await loadPage({
       paymentFailure: true,
     });
@@ -378,7 +430,7 @@ describe("checkout page guest/auth handoff", () => {
     expect(storage.has("checkoutDraft")).toBe(true);
     expect(storage.has("standardCart")).toBe(true);
     expect(showModal).not.toHaveBeenCalled();
-    expect(redirectTo).toHaveBeenCalledWith(expect.objectContaining({ url: "/pages/payment-result/index?resource=order&id=order-1&outcome=uncertain" }));
+    expect(redirectTo).toHaveBeenCalledWith(expect.objectContaining({ url: "/pages/payment-result/index?resource=order&id=order-1&outcome=prepay-failed" }));
   });
 
   it("shows each multi-checkout group's own threshold and failure action", async () => {
@@ -402,6 +454,7 @@ describe("checkout page guest/auth handoff", () => {
     expect(revalidatedDraft.sourceCartGroups).toEqual([{ campaignId: "campaign-1", pickupPointId: "point-1", updatedAt: 12 }]);
 
     storage.set("hometown-demo-customer-session", true);
+    await page.loadCheckout.call(instance);
     await page.submitOrder.call(instance);
     await settle();
 
@@ -409,6 +462,44 @@ describe("checkout page guest/auth handoff", () => {
     expect(storage.get("payment-result-context:checkout:batch-1")).toMatchObject({
       cartGroups: [{ campaignId: "campaign-1", pickupPointId: "point-1", updatedAt: 12 }],
     });
+  });
+
+  it.each(["valid", "overcharge"] as const)("submits one shipping quote and refuses extra fees (%s)", async (combinedShipping) => {
+    const { page, instance, requests, showModal } = await loadPage({ multiCheckout: true, mixedMultiCheckout: true, combinedShipping });
+    storage.set("hometown-demo-customer-session", true);
+    await page.loadCheckout.call(instance);
+    await page.chooseFulfillment.call(instance, { currentTarget: { dataset: { method: "HOME" } } });
+    const address = { regionCode: "110101", recipient: "测试人", phone: "13800000001", addressLine: "测试街 1 号" };
+    instance.setData({
+      fulfillmentMethod: "HOME",
+      homeOption: { regionCode: address.regionCode, shippingFeeCents: 501 },
+      homeAddress: address,
+    });
+
+    await page.submitOrder.call(instance);
+    await settle();
+
+    const create = requests.find((request) => request.method === "POST" && request.url.endsWith("/api/v1/order-checkouts"));
+    expect(create?.data).toMatchObject({
+      expectedTotalCents: 5661,
+      groups: [{ fulfillment: { expectedTotalCents: 3081, address } }, { fulfillment: { expectedTotalCents: 3081, address } }],
+    });
+    expect(requests.some((request) => request.url.endsWith("/batch-1/pay"))).toBe(combinedShipping === "valid");
+    expect(requests.some((request) => request.url.endsWith("/batch-order-1/cancel"))).toBe(combinedShipping === "overcharge");
+    if (combinedShipping === "overcharge") expect(showModal).toHaveBeenCalledWith(expect.objectContaining({ title: "价格或库存刚刚变化" }));
+  });
+
+  it("explains when ordering is not open and never starts payment", async () => {
+    const { page, instance, requests, showModal, redirectTo } = await loadPage({ buyerNotEnabled: true });
+    storage.set("hometown-demo-customer-session", true);
+    await page.loadCheckout.call(instance);
+    await page.submitOrder.call(instance);
+    await settle();
+    expect(showModal).toHaveBeenCalledWith(expect.objectContaining({
+      content: "商城暂未开放下单，请留意后续开售通知。",
+    }));
+    expect(requests.some((request) => request.url.endsWith("/pay"))).toBe(false);
+    expect(redirectTo).not.toHaveBeenCalled();
   });
 
   it("uses a creation-specific recoverable message and no order redirect when creation fails", async () => {

@@ -1,8 +1,11 @@
+import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import { identifierSchema } from "@hometown/api-contracts";
 import { requireActor } from "../modules/auth/auth.js";
 import type { PaymentProvider } from "../modules/payments/payment-provider.js";
 import type { PaymentService } from "../modules/payments/payment-service.js";
+
+const emptyConsumerCommand = z.strictObject({}).optional();
 
 export interface PaymentRouteDependencies {
   payments: PaymentService;
@@ -16,6 +19,7 @@ export function registerPaymentRoutes(
   const { payments, provider } = dependencies;
   app.post("/api/v1/orders/:id/pay", async (request) => {
     const actor = requireActor(request, ["USER", "SUPER_ADMIN"]);
+    emptyConsumerCommand.parse(request.body);
     return {
       data: await payments.initiate(
         identifierSchema.parse((request.params as { id: string }).id),
@@ -25,6 +29,7 @@ export function registerPaymentRoutes(
   });
   app.post("/api/v1/order-checkouts/:id/pay", async (request) => {
     const actor = requireActor(request, ["USER", "SUPER_ADMIN"]);
+    emptyConsumerCommand.parse(request.body);
     return {
       data: await payments.initiateBatch(
         identifierSchema.parse((request.params as { id: string }).id),

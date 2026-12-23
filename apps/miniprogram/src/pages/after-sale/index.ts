@@ -1,3 +1,4 @@
+import { showAppModal } from "../../utils/app-modal";
 import { api, AuthExpiredError, customerAuth, customerErrorMessage } from "../../utils/api";
 import { COMMUNITY_QUALITY_TEXT_ONLY_HINT } from "../../utils/community-quality";
 import { navigateToCustomerLogin } from "../../utils/auth-navigation";
@@ -70,21 +71,6 @@ Page({
     try {
       const order = await api.getOrder(this.data.orderId);
       if (!loadCoordinator.isCurrent(loadGuard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return;
-      if (
-        !["READY_FOR_PICKUP", "PICKED_UP", "COMPLETED"].includes(order.status)
-      ) {
-        void wx.showModal({
-          title: "平台正在处理履约异常",
-          content:
-            "截单后不支持无理由售后。异常商品会按明细展示退款进度，正常商品可继续领取。",
-          showCancel: false,
-          success: () => {
-            if (loadCoordinator.isCurrent(loadGuard, customerAuth.captureSessionEpoch()))
-              void wx.navigateBack();
-          },
-        });
-        return;
-      }
       const claimableItems = order.items
         .map((item) => ({
           ...item,
@@ -173,7 +159,7 @@ Page({
       !["READY_FOR_PICKUP", "PICKED_UP", "COMPLETED"].includes(order.status)
     ) {
       if (!current()) return;
-      void wx.showToast({ title: "领取商品后才可提交品质售后", icon: "none" });
+      void wx.showToast({ title: "领取或送达后才可提交品质售后", icon: "none" });
       return;
     }
     if (!current()) return;
@@ -198,7 +184,7 @@ Page({
         })),
       });
       if (!current()) return;
-      void wx.showModal({
+      void showAppModal({
         title: "已提交售后申请",
         content: `品质售后已进入待受理，平台会按订单明细处理。${COMMUNITY_QUALITY_TEXT_ONLY_HINT}`,
         showCancel: false,
@@ -211,7 +197,7 @@ Page({
         return;
       }
       if (!current()) return;
-      void wx.showModal({
+      void showAppModal({
         title: "提交失败",
         content: customerErrorMessage(error, "售后申请暂时无法提交，请稍后重试"),
         showCancel: false,

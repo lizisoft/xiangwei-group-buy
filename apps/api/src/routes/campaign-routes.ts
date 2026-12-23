@@ -182,9 +182,10 @@ export function registerCampaignRoutes(
       data: values.map((v) => ({
         orderId: v.id,
         orderNo: v.orderNo,
-        pickupPointId: v.pickupPointId,
+        pickupPointId: v.homeDelivery ? null : v.pickupPointId,
         paidAt: v.paidAt,
-        pickupPointName: pickupPoint?.name ?? null,
+        fulfillmentMethod: v.homeDelivery ? "HOME" : "PICKUP",
+        pickupPointName: v.homeDelivery ? "配送到家" : pickupPoint?.name ?? null,
         items: [...v.items]
           .sort(
             (left, right) =>

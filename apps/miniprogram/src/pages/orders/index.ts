@@ -39,13 +39,14 @@ function inFilter(order: OrderView, filter: string): boolean {
   if (filter === "AFTER") return isAfterSaleOrder(order);
   return true;
 }
-function deliveryText(plan: DeliveryPlanDto | null): {
+function deliveryText(order: OrderDto): {
   name: string;
   address: string;
 } {
-  if (!plan)
+  if (order.homeDelivery) return { name: "配送到家", address: order.homeDelivery.address.regionName };
+  if (!order.deliveryPlan)
     return { name: "领取地点信息暂不可用", address: "请联系平台客服确认" };
-  return { name: plan.siteName, address: plan.address };
+  return { name: order.deliveryPlan.siteName, address: order.deliveryPlan.address };
 }
 
 Page({
@@ -83,7 +84,7 @@ Page({
       const orders = page.items;
       if (!loadCoordinator.isCurrent(loadGuard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return;
       const items = orders.map((order) => {
-        const delivery = deliveryText(order.deliveryPlan);
+        const delivery = deliveryText(order);
         const firstSkuId = order.items[0]?.skuId;
         return {
           ...order,
@@ -91,7 +92,7 @@ Page({
           createdText: formatDateTime(order.createdAt),
           statusText: orderStatusCopy(order.status).text,
           statusTone: orderStatusTone(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
+          canPickup: !order.homeDelivery && order.status === "READY_FOR_PICKUP",
           deliveryName: delivery.name,
           deliveryAddress: delivery.address,
           itemSummary: order.items
@@ -137,7 +138,7 @@ Page({
       const page = await api.listOrdersPage(20, cache.nextCursor, this.data.activeFilter);
       if (!loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch()) || cachedOrders !== cache || !customerAuth.isLoggedIn()) return;
       const deliveryItems = await Promise.all(page.items.map(async (order) => {
-        const delivery = deliveryText(order.deliveryPlan);
+        const delivery = deliveryText(order);
         const firstSkuId = order.items[0]?.skuId;
         return {
           ...order,
@@ -145,7 +146,7 @@ Page({
           createdText: formatDateTime(order.createdAt),
           statusText: orderStatusCopy(order.status).text,
           statusTone: orderStatusTone(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
+          canPickup: !order.homeDelivery && order.status === "READY_FOR_PICKUP",
           deliveryName: delivery.name,
           deliveryAddress: delivery.address,
           itemSummary: order.items.map((item) => `${item.name} × ${item.quantity}`).join("、"),
@@ -180,7 +181,7 @@ Page({
       const page = await api.listOrdersPage(20, undefined, activeFilter);
       if (!loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch()) || !customerAuth.isLoggedIn()) return;
       const items = await Promise.all(page.items.map(async (order) => {
-        const delivery = deliveryText(order.deliveryPlan);
+        const delivery = deliveryText(order);
         const firstSkuId = order.items[0]?.skuId;
         return {
           ...order,
@@ -188,7 +189,7 @@ Page({
           createdText: formatDateTime(order.createdAt),
           statusText: orderStatusCopy(order.status).text,
           statusTone: orderStatusTone(order.status),
-          canPickup: order.status === "READY_FOR_PICKUP",
+          canPickup: !order.homeDelivery && order.status === "READY_FOR_PICKUP",
           deliveryName: delivery.name,
           deliveryAddress: delivery.address,
           itemSummary: order.items.map((item) => `${item.name} × ${item.quantity}`).join("、"),

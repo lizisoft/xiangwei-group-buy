@@ -10,8 +10,10 @@ async function post<T>(request: APIRequestContext, path: string, data: unknown, 
   return (await response.json()).data as T;
 }
 async function login(page: Page, username: string, password: string) {
-  await page.getByLabel('账号').fill(username);
-  await page.getByLabel('密码').fill(password);
+  const account = page.getByLabel('账号', { exact: true });
+  await expect(account).toBeVisible();
+  await account.fill(username);
+  await page.getByLabel('密码', { exact: true }).fill(password);
   await page.getByRole('button', { name: /登\s*录/ }).click();
   await expect(page.getByText('请先设置新密码', { exact: true })).toBeVisible();
   await page.getByLabel('新密码', { exact: true }).fill('full flow local password');
@@ -134,7 +136,10 @@ test('同一主图商品与网页开售团贯穿运输到货及分批核销（�
   await expect(planRow.getByRole('button', { name: /确认发车|创建批次并发车/ })).toHaveCount(0);
   await screenshot('03-operator-dispatched');
   await page.getByRole('button', { name: '打开账号菜单' }).click();
+  const loggedOut = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/logout'));
   await page.getByRole('menuitem', { name: '退出登录' }).click();
+  expect((await loggedOut).status()).toBe(204);
+  await expect(page.getByRole('button', { name: '打开账号菜单' })).toHaveCount(0);
   await login(page, `flow.pm.${suffix}`, manager.temporaryPassword);
   await expect(page.getByRole('heading', { name: '到货确认' })).toBeVisible();
   await expect(page.getByRole('button', { name: '紧急代办到货' })).toHaveCount(0);

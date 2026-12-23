@@ -4,12 +4,12 @@ import { nextSubscriptionRequest, mergeAcceptedSubscriptionTypes } from '../../u
 import type { NotificationType } from '../../config/deployment';
 
 Component({
-  properties: { management: { type: Boolean, value: false } },
+  properties: { management: { type: Boolean, value: false }, compact: { type: Boolean, value: false } },
   data: {
     loading: false, busy: false, ready: false, loggedIn: false, complete: false,
     accepted: [] as NotificationType[], requested: [] as NotificationType[],
     epoch: -1, sequence: 0, live: false, error: '',
-    label: '订阅订单提醒', copy: '及时接收发车、到货、领取和退款进度。', configured: true,
+    label: '订阅订单提醒', copy: '及时接收发车、到货、领取和退款进度。', configured: false,
   },
   lifetimes: {
     attached() { this.setData({ live: true }); void this.load(); },
@@ -41,8 +41,10 @@ Component({
       const epoch = customerAuth.captureSessionEpoch();
       const sequence = this.data.sequence + 1;
       const loggedIn = customerAuth.isLoggedIn();
-      this.setData({ sequence, epoch, loggedIn, loading: loggedIn, busy: false, ready: !loggedIn, error: '', ...(this.data.epoch !== epoch ? { accepted: [], requested: [], complete: false } : {}) });
-      if (!loggedIn) { this.updateSummary([], []); return; }
+      const configured = getApp<IAppOption>().globalData.subscriptionTemplates.length > 0;
+      const shouldLoad = configured && loggedIn;
+      this.setData({ sequence, epoch, loggedIn, loading: shouldLoad, busy: false, ready: !shouldLoad, error: '', ...(this.data.epoch !== epoch ? { accepted: [], requested: [], complete: false } : {}) });
+      if (!shouldLoad) { this.updateSummary([], []); return; }
       try {
         const preferences = await api.getNotificationPreferences();
         if (!this.isCurrent(sequence, epoch)) return;
@@ -57,8 +59,9 @@ Component({
       }
     },
     async enable() {
+      if (!this.data.configured) return;
       if (!customerAuth.isLoggedIn()) { navigateToCustomerLogin('messages', '/pages/messages/index'); return; }
-      if (this.data.busy || this.data.loading || this.data.complete || !this.data.configured) return;
+      if (this.data.busy || this.data.loading || this.data.complete) return;
       if (!this.data.ready) { void this.load(); return; }
       const epoch = customerAuth.captureSessionEpoch();
       const sequence = this.data.sequence + 1;
@@ -85,7 +88,7 @@ Component({
       }
     },
     async closeReminders() {
-      if (this.data.busy || !customerAuth.isLoggedIn()) return;
+      if (!this.data.configured || this.data.busy || !customerAuth.isLoggedIn()) return;
       const epoch = customerAuth.captureSessionEpoch();
       const sequence = this.data.sequence + 1;
       this.setData({ busy: true, sequence });

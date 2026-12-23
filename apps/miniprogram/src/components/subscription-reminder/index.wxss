@@ -6,8 +6,15 @@
 .reminder__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16rpx; margin-top: 18rpx; }
 .reminder__button, .reminder__link { display: flex; align-items: center; justify-content: center; box-sizing: border-box; min-height: 64rpx; margin: 0; padding: 12rpx 22rpx; border-radius: 16rpx; font-size: 24rpx; line-height: 1.4; }
 .reminder__button { color: white; background: #c2412d; }
-.reminder__button[disabled] { color: #7a8178; background: #ebe8df; }
+.reminder__button--disabled { color: #7a8178; background: #ebe8df; }
 .reminder__link { background: transparent; color: #43683b; padding: 10rpx 0; }
 .reminder__button::after, .reminder__link::after { border: none; }
 .reminder__error { margin-top: 14rpx; color: #c2412d; font-size: 24rpx; }
 .reminder__footnote { border-top: 1rpx solid #e5dfd3; padding-top: 16rpx; }
+
+.reminder--compact { margin: 0; padding: 8rpx 12rpx; border-radius: 12rpx; }
+.reminder--compact .reminder__title { font-size: 24rpx; }
+.reminder--compact .reminder__actions { gap: 8rpx; margin-top: 0; }
+.reminder--compact .reminder__button, .reminder--compact .reminder__link { margin-top: 6rpx; }
+.reminder__entry { width: 100%; margin: 0; padding: 8rpx 0; color: #755449; background: transparent; text-align: left; font-size: 24rpx; line-height: 1.4; }
+.reminder__entry::after { border: none; }

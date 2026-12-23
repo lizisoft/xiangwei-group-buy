@@ -8,8 +8,7 @@ Component({
     label: { type: String, value: '商品图片' },
     imageMode: { type: String, value: 'aspectFill' },
     autoAspect: { type: Boolean, value: false },
-    // Parents increment this when a wx:for list is filtered back to a prior
-    // view. This forces the image state to be reset even when src is identical.
+    // An explicit refresh retries failed images without disturbing loaded ones.
     refreshKey: { type: Number, value: 0 },
   },
   data: { resolvedSrc: '', loaded: false, failed: false, sourceVersion: 0, imageAspectStyle: '' },
@@ -17,6 +16,7 @@ Component({
     'src, refreshKey'(value: string) {
       const next = resetProductImageState(value, getApp<IAppOption>().globalData.apiBaseUrl, this.data.sourceVersion);
       const { resolvedSrc, sourceVersion } = next;
+      if (resolvedSrc && resolvedSrc === this.data.resolvedSrc && !this.data.failed) return;
       // Clear the old image node first. wx:for may reuse a component whose
       // image has already emitted load/error for the same URL.
       this.setData({ resolvedSrc: '', loaded: false, failed: false, sourceVersion, imageAspectStyle: this.data.autoAspect ? DEFAULT_ASPECT_RATIO_STYLE : '' }, () => {

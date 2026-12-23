@@ -1,12 +1,12 @@
 <view class="ui-view cart-page">
-  <view class="cart-heading"><text class="cart-heading__title">购物车</text><text class="cart-heading__note">切换点位或团期，已选商品都会保留</text></view>
+  <view class="cart-heading"><text class="cart-heading__title">购物车</text></view>
   <view wx:if="{{!groups.length}}" class="cart-empty-state">
     <view class="empty-pickup-card" bindtap="openPickup">
       <view wx:if="{{pickupPoint && pickupPoint.photoUrl}}" class="empty-pickup-card__photo"><product-image src="{{pickupPoint.photoUrl}}" image-mode="aspectFill" label="当前自提点照片" /></view>
       <view wx:else class="empty-pickup-card__photo empty-pickup-card__photo--empty"><text>{{pickupPoint ? '暂无点位照片' : '选择点位'}}</text></view>
-      <view class="empty-pickup-card__copy"><text class="ui-text empty-pickup-card__eyebrow">当前固定自提点</text><text class="ui-text empty-pickup-card__name">{{pickupPoint ? pickupPoint.name : '尚未选择固定自提点'}}</text><text wx:if="{{pickupPoint && pickupPointDisplayAddress}}" class="empty-pickup-card__address">{{pickupPointDisplayAddress}}</text><text wx:elif="{{!pickupPoint}}" class="empty-pickup-card__address">选择方便领取的附近点位</text></view><text class="empty-pickup-card__chevron">›</text>
+      <view class="empty-pickup-card__copy"><text class="ui-text empty-pickup-card__eyebrow">当前固定自提点</text><text class="ui-text empty-pickup-card__name">{{pickupPoint ? pickupPoint.name : '尚未选择固定自提点'}}</text><text wx:if="{{pickupPoint && pickupPointDisplayAddress}}" class="empty-pickup-card__address">{{pickupPointDisplayAddress}}</text></view><text class="empty-pickup-card__chevron">›</text>
     </view>
-    <view class="ui-view cart-empty"><view class="ui-view cart-empty__mark"><image class="ui-image empty-asset" src="/assets/tab-cart-default.png" mode="aspectFit"/></view><text class="ui-text">购物车还是空的</text><text class="ui-text">不同团期、不同自提点的商品可以一起结算。</text><navigator class="ui-navigator" open-type="switchTab" url="/pages/home/index">去逛团购</navigator></view>
+    <view class="ui-view cart-empty"><view class="ui-view cart-empty__mark"><image class="ui-image empty-asset" src="/assets/tab-cart-default.png" mode="aspectFit"/></view><text class="ui-text">购物车还是空的</text><navigator class="ui-navigator" open-type="switchTab" url="/pages/home/index">去逛团购</navigator></view>
   </view>
   <block wx:else>
     <view class="cart-toolbar"><view class="group-select" data-key="all" bindtap="toggleAll"><text class="checkmark {{allSelected ? 'checked' : ''}}">{{allSelected ? '✓' : ''}}</text><text>全选</text></view><text class="cart-clear" bindtap="clearAll">清空</text></view>
@@ -29,7 +29,7 @@
       </view>
       <view class="group-total"><text>{{item.itemCount}} 件商品</text><text>小计 <text class="money">{{item.totalText}}</text></text></view>
     </view>
-    <view class="multi-cart-note">每个团期和自提点各生成一张订单；付款前会再次核对价格、库存、截单时间和领取地点。</view>
+    <view wx:if="{{selectedGroupCount > 1}}" class="multi-cart-note">不同团期或自提点分别生成订单，可一起付款。</view>
     <view class="ui-view cart-bar"><view class="cart-bar__summary"><text class="selected-groups">已选 {{selectedGroupCount}} 组 · {{selectedCount}} 件</text><text class="money">{{selectedTotal}}</text></view><button class="ui-button primary-button {{!selectedGroupCount || checkingAreas ? 'ui-disabled' : ''}}" disabled="{{!selectedGroupCount || checkingAreas}}" bindtap="checkout">{{checkingAreas ? '正在核对区域' : '去结算'}}</button></view>
   </block>
 </view>

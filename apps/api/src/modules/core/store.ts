@@ -1016,9 +1016,12 @@ export class MemoryStore implements CommerceStore {
       const credential = this.data.pickupCredentials.get(order.id);
       const plan = this.data.plans.get(order.deliveryPlanId);
       const window = this.data.windows.get(order.id);
-      if (credential?.codeHash !== codeHash || credential.status !== "ACTIVE" || credential.expiresAt <= now ||
+      if (credential?.codeHash !== codeHash || credential.status !== "ACTIVE" ||
           plan?.pickupPointId !== pickupPointId || plan.status !== "ARRIVED" ||
-          !window || !["ACTIVE", "EXTENDED"].includes(window.status) || window.deadlineAt <= now) continue;
+          !window ||
+          (window.autoConfirmAt
+            ? !["ACTIVE", "HELD"].includes(window.status)
+            : !["ACTIVE", "EXTENDED"].includes(window.status) || window.deadlineAt <= now || credential.expiresAt <= now)) continue;
       matched.push({ order: this.hydrateOrder(order.id)!, codeHash: credential.codeHash });
     }
     return matched;
@@ -1064,6 +1067,9 @@ export class MemoryStore implements CommerceStore {
     return clone([...this.data.checkoutBatches.values()].find((value) => value.orderIds.includes(orderId)) ?? null);
   }
   public async getCheckoutBatchByOutTradeNoForUpdate(outTradeNo: string) {
+    return this.getCheckoutBatchByOutTradeNo(outTradeNo);
+  }
+  public async getCheckoutBatchByOutTradeNo(outTradeNo: string) {
     return clone([...this.data.checkoutBatches.values()].find((value) => value.outTradeNo === outTradeNo) ?? null);
   }
   public async saveCheckoutBatch(value: CheckoutBatch) {

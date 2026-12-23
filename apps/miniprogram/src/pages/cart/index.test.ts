@@ -6,10 +6,20 @@ type CartPage = {
   refresh: () => void;
   onShow: () => Promise<void>;
   checkout: () => void;
+  changeQuantity: (event: WechatMiniprogram.BaseEvent) => void;
   toggleGroup: (event: WechatMiniprogram.BaseEvent) => void;
   openPickup: () => void;
   showPickupAddress: (event: WechatMiniprogram.BaseEvent) => void;
 };
+
+function applyViewPatch(target: Record<string, unknown>, patch: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(patch)) {
+    const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.');
+    let current = target;
+    for (const part of parts.slice(0, -1)) current = current[part] as Record<string, unknown>;
+    current[parts[parts.length - 1]!] = value;
+  }
+}
 
 describe('empty cart pickup context', () => {
   const storage = new Map<string, unknown>();
@@ -77,7 +87,7 @@ describe('empty cart pickup context', () => {
     let page!: CartPage;
     vi.stubGlobal("Page", (definition: CartPage) => { page = definition; return definition; });
     await import("./index");
-    page.setData = (patch) => Object.assign(page.data, patch);
+    page.setData = (patch) => applyViewPatch(page.data, patch);
 
     await page.onShow();
     expect(page.data).toMatchObject({
@@ -93,6 +103,17 @@ describe('empty cart pickup context', () => {
     expect(readMultiCheckoutDraft()?.groups.map((group) => group.serviceAreaId)).toEqual(["area-b"]);
     expect(storage.get("standardCart")).toEqual(savedCart);
     expect(storage.has("selectedServiceArea")).toBe(false);
+
+    const update = vi.fn((patch: Record<string, unknown>) => applyViewPatch(page.data, patch));
+    page.setData = update;
+    page.changeQuantity({ currentTarget: { dataset: { key: "area-b::point-area-b", id: "sku", step: 1 } } } as unknown as WechatMiniprogram.BaseEvent);
+    expect(update).toHaveBeenCalledOnce();
+    expect(update.mock.calls[0]?.[0]).toMatchObject({
+      "groups[1].items[0].quantity": 2, "groups[1].items[0].amountText": "30.00",
+      "groups[1].itemCount": 2, selectedTotal: "30.00",
+    });
+    expect(Object.keys(update.mock.calls[0]![0]).some((key) => key === "groups" || key.startsWith("groups[0]"))).toBe(false);
+    page.changeQuantity({ currentTarget: { dataset: { key: "area-b::point-area-b", id: "sku", step: -1 } } } as unknown as WechatMiniprogram.BaseEvent);
 
     areas.mockResolvedValue([areaA, areaB]);
     await page.onShow();

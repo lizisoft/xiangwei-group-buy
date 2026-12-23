@@ -88,7 +88,7 @@ export function entityNeeds(method: string, args: unknown[]): EntityNeed[] {
     case "getOrderByNo": case "getOrderByNoForUpdate": needs = [idx("orders", "d", a)]; break;
     case "getCheckoutBatch": case "getCheckoutBatchForUpdate": case "saveCheckoutBatch": needs = [key("checkoutBatches", doc.id ?? a)]; break;
     case "getCheckoutBatchByOrder": needs = [idx("checkoutBatches", "c", a)]; break;
-    case "getCheckoutBatchByOutTradeNoForUpdate": needs = [idx("checkoutBatches", "b", a)]; break;
+    case "getCheckoutBatchByOutTradeNo": case "getCheckoutBatchByOutTradeNoForUpdate": needs = [idx("checkoutBatches", "b", a)]; break;
     case "saveOrderLines": case "listOrderLinesByOrderForUpdate": needs = [key("orders", a), idx("lines", "a", a)]; break;
     case "listOrderLinesByCampaign": case "listOrderLinesByCampaignForUpdate": needs = [idx("orders", "b", a), idx("lines", "b", a)]; break;
     case "updateOrderLine": needs = [idx("lines", "a", doc.orderId)]; break;

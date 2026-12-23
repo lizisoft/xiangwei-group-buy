@@ -51,7 +51,7 @@ export const api = {
       auth.save(v.csrfToken, v.roles, v.userId);
       return v;
     }),
-  logout: async () => { await post<void>("/api/v1/auth/logout"); auth.clear(); },
+  logout: async () => { await post<void>(import.meta.env.BASE_URL === "/admin/" ? "/api/v1/auth/admin/logout" : "/api/v1/auth/logout"); auth.clear(); },
   areas: () => request<ServiceArea[]>("/api/v1/admin/service-areas"),
   regions: (query = "") =>
     request<RegionDirectoryEntry[]>(
@@ -228,6 +228,14 @@ export const api = {
       `/api/v1/admin/orders${orderNo ? `?orderNo=${encodeURIComponent(orderNo)}` : ""}`,
     ),
   adminOrder: (id: string) => request<Order>(`/api/v1/admin/orders/${encodeURIComponent(id)}`),
+  registerHomeShipment: (id: string, body: { carrier: string; trackingNumber: string }) =>
+    post(`/api/v1/admin/orders/${encodeURIComponent(id)}/home-shipment`, body),
+  confirmHomeDelivery: (id: string, body: { carrier: string; trackingNumber: string; evidenceReference: string }) =>
+    post(`/api/v1/admin/orders/${encodeURIComponent(id)}/home-delivery-confirmation`, body),
+  pickupOrderCounts: (campaignId: string) => request<{
+    basis: string;
+    groups: Array<{ pickupPointId: string; deliveryPlanId: string; count: number; customers: Array<{ orderNumbers: string[] }> }>;
+  }>(`/api/v1/admin/pickup-order-counts?campaignId=${encodeURIComponent(campaignId)}`),
   ordersSearch: (query: {
     keyword: string;
     status?: string;
@@ -391,6 +399,8 @@ export const api = {
     request<CancellationRequest[]>(
       "/api/v1/admin/community/cancellation-requests",
     ),
+  registerCancellation: (orderId: string, reason: string) =>
+    post(`/api/v1/admin/community/orders/${orderId}/cancellation/register`, { reason }),
   reviewCancellation: (orderId: string, approved: boolean, note: string) =>
     post(`/api/v1/admin/community/orders/${orderId}/cancellation/review`, {
       approved,

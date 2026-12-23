@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface ImageInstance {
-  data: { autoAspect: boolean; resolvedSrc: string; sourceVersion: number; imageAspectStyle: string };
+  data: { autoAspect: boolean; failed?: boolean; resolvedSrc: string; sourceVersion: number; imageAspectStyle: string };
   setData: (patch: Record<string, unknown>) => void;
 }
 
 interface ImageComponentDefinition {
+  observers: { 'src, refreshKey'(this: ImageInstance, src: string): void };
   methods: {
     loadedImage(this: ImageInstance, event: WechatMiniprogram.ImageLoad): void;
     failedImage(this: ImageInstance, event: WechatMiniprogram.ImageError): void;
@@ -44,6 +45,21 @@ describe('product image natural aspect sizing', () => {
     } as unknown as WechatMiniprogram.ImageLoad);
 
     expect(setData).toHaveBeenCalledWith({ loaded: true, imageAspectStyle: 'aspect-ratio: 1200 / 1600;' });
+  });
+
+  it('leaves a loaded image and its aspect ratio in place, but restarts a failed image', async () => {
+    const definition = await loadComponent();
+    vi.stubGlobal('getApp', () => ({ globalData: { apiBaseUrl: 'https://example.test' } }));
+    const setData = vi.fn();
+    const instance: ImageInstance = {
+      data: { autoAspect: true, resolvedSrc: 'https://example.test/eraser.jpg', sourceVersion: 3, imageAspectStyle: 'aspect-ratio: 1200 / 1600;', failed: false },
+      setData,
+    };
+    definition.observers['src, refreshKey'].call(instance, instance.data.resolvedSrc);
+    expect(setData).not.toHaveBeenCalled();
+    instance.data.failed = true;
+    definition.observers['src, refreshKey'].call(instance, instance.data.resolvedSrc);
+    expect(setData).toHaveBeenCalledWith(expect.objectContaining({ failed: false, loaded: false, sourceVersion: 4 }), expect.any(Function));
   });
 
   it('restores a bounded placeholder ratio after an image load error', async () => {

@@ -5,6 +5,22 @@ import { z } from "zod";
 import { BusinessError } from "@hometown/domain";
 
 const configSchema = z.object({
+  PICKUP_AUTO_CONFIRM_48H: z.stringbool().default(false),
+  HOME_DELIVERY_RATES_CENTS: z.string().default("{}").transform((value, context) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      context.addIssue({ code: "custom", message: "配送运费配置须为 JSON 对象" });
+      return z.NEVER;
+    }
+    const rates = z.record(z.string().regex(/^\d{6}$/), z.int().min(1).max(100_000)).safeParse(parsed);
+    if (!rates.success) {
+      context.addIssue({ code: "custom", message: "配送运费配置须使用行政区编号及正整数分" });
+      return z.NEVER;
+    }
+    return rates.data;
+  }),
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
@@ -38,6 +54,7 @@ const configSchema = z.object({
     .default(604_800),
   WECHAT_APP_ID: z.string().min(6).optional(),
   WECHAT_APP_SECRET: z.string().min(8).optional(),
+  WECHAT_SUBSCRIBE_ENABLED: z.stringbool().default(true),
   WECHAT_SUBSCRIBE_MINIPROGRAM_STATE: z.enum(["trial", "formal"]).default("trial"),
   WECHAT_SUBSCRIBE_DEADLINE_TEMPLATE_ID: z.string().min(1).optional(),
   WECHAT_SUBSCRIBE_DEADLINE_TEMPLATE_DATA: z.string().min(2).optional(),
@@ -49,7 +66,8 @@ const configSchema = z.object({
   WECHAT_SUBSCRIBE_ARRIVAL_TEMPLATE_DATA: z.string().min(2).optional(),
   WECHAT_SUBSCRIBE_PARTIAL_REFUND_TEMPLATE_ID: z.string().min(1).optional(),
   WECHAT_SUBSCRIBE_PARTIAL_REFUND_TEMPLATE_DATA: z.string().min(2).optional(),
-  PAYMENT_PROVIDER: z.enum(["mock", "wechat"]).default("mock"),
+  PAYMENT_PROVIDER: z.enum(["mock", "wechat", "disabled"]).default("mock"),
+  CATALOG_ADMIN_ONLY: z.stringbool().default(false),
   WECHAT_PAY_MCHID: z
     .string()
     .regex(/^\d{8,10}$/)
@@ -110,6 +128,8 @@ export function loadConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): AppConfig {
   const config = configSchema.parse(environment);
+  if (config.NODE_ENV === "production" && Object.keys(config.HOME_DELIVERY_RATES_CENTS).length)
+    throw new Error("配送到家当前仅在隔离环境配置运费");
   if (config.AGGREGATE_PAYLOAD_CRITICAL_BYTES <= config.AGGREGATE_PAYLOAD_WARNING_BYTES)
     throw new BusinessError("VALIDATION_ERROR", "聚合体积严重告警阈值必须高于预警阈值", 500);
   if (config.DATA_STORE === "mysql" && !config.DATABASE_URL)
@@ -159,6 +179,11 @@ export function loadConfig(
       );
     }
   }
+  if (config.CATALOG_ADMIN_ONLY !== (config.PAYMENT_PROVIDER === "disabled"))
+    throw new BusinessError("VALIDATION_ERROR", "目录运营模式必须显式关闭支付", 500);
+  if (config.CATALOG_ADMIN_ONLY &&
+      (config.NODE_ENV !== "production" || !config.REQUIRE_HTTPS || config.STAFF_WEB_ORIGINS !== "https://saas.liziqi.icu"))
+    throw new BusinessError("VALIDATION_ERROR", "目录运营模式仅支持乡味集正式 HTTPS 站点", 500);
   if (config.NODE_ENV === "production") {
     if (config.STAFF_CHALLENGE_BITS < 18) throw new BusinessError("VALIDATION_ERROR", "生产登录挑战强度不足", 500);
     if (config.DATA_STORE !== "mysql" || config.QUEUE_DRIVER !== "redis")
@@ -181,13 +206,19 @@ export function loadConfig(
       );
     if (
       config.AUTH_PROVIDER !== "wechat" ||
-      config.PAYMENT_PROVIDER !== "wechat"
+      (!config.CATALOG_ADMIN_ONLY && config.PAYMENT_PROVIDER !== "wechat")
     )
       throw new BusinessError(
         "PRODUCTION_MOCK_FORBIDDEN",
         "生产环境必须使用真实微信登录与支付",
         500,
       );
+    if (config.CATALOG_ADMIN_ONLY) return config;
+    if (!config.WECHAT_SUBSCRIBE_ENABLED) {
+      if (subscriptionGroups.some((group) => config[`WECHAT_SUBSCRIBE_${group}_TEMPLATE_ID`] || config[`WECHAT_SUBSCRIBE_${group}_TEMPLATE_DATA`]))
+        throw new BusinessError('VALIDATION_ERROR', '关闭微信订阅时须移除订阅模板配置', 500);
+      return config;
+    }
     if (!environment.WECHAT_SUBSCRIBE_MINIPROGRAM_STATE)
       throw new BusinessError('VALIDATION_ERROR', '生产必须明确配置订阅消息 trial/formal 跳转环境', 500);
     const ids = subscriptionGroups.map((group) => config[`WECHAT_SUBSCRIBE_${group}_TEMPLATE_ID`]);

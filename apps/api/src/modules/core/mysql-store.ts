@@ -443,7 +443,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const page = Math.max(1, Math.min(100_000, Math.trunc(Number(q.page) || 1)));
       const pageSize = Math.max(1, Math.min(100, Math.trunc(Number(q.pageSize) || 20)));
       const where = ["collection='interests'", "JSON_TYPE(JSON_EXTRACT(document,'$.privacyVersion'))='STRING'", "JSON_UNQUOTE(JSON_EXTRACT(document,'$.privacyVersion')) <> ''", "JSON_TYPE(JSON_EXTRACT(document,'$.privacyConsentedAt'))='STRING'", "JSON_UNQUOTE(JSON_EXTRACT(document,'$.privacyConsentedAt')) <> ''"];
-      const values: unknown[] = [];
+      const values: (string | number)[] = [];
       if (q.status) { where.push("record_status=?"); values.push(q.status); }
       const predicate = where.join(" AND ");
       const [counts] = await scope.connection.execute<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM community_entity_records WHERE ${predicate}`, values);
@@ -455,7 +455,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const q = args[0] as FinanceRefundPageQuery;
       const limit = Math.max(1, Math.min(100, Math.trunc(Number(q.limit) || 25)));
       const filters = ["collection IN ('orderRefunds','partialRefunds')"];
-      const filterValues: unknown[] = [];
+      const filterValues: string[] = [];
       if (q.status) { filters.push("record_status=?"); filterValues.push(q.status); }
       if (q.orderId) { filters.push("lookup_a=?"); filterValues.push(q.orderId); }
       if (q.reference) { filters.push("(lookup_a=? OR lookup_b=? OR EXISTS (SELECT 1 FROM community_entity_records o WHERE o.collection='orders' AND o.entity_key=community_entity_records.lookup_a AND o.lookup_d=?))"); filterValues.push(q.reference, q.reference, q.reference); }
@@ -469,10 +469,10 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       }
       const [counts] = await scope.connection.execute<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM community_entity_records WHERE ${filterPredicate}`, filterValues);
       const branches: string[] = [];
-      const pageValues: unknown[] = [];
+      const pageValues: string[] = [];
       for (const collection of ["orderRefunds", "partialRefunds"] as const) {
         const branchWhere = ["collection=?", ...filters.slice(1)];
-        const branchValues: unknown[] = [collection, ...filterValues];
+        const branchValues: string[] = [collection, ...filterValues];
         if (cursor) {
           if (collection < cursor[1]) { branchWhere.push("created_at < ?"); branchValues.push(cursor[0]); }
           else if (collection > cursor[1]) { branchWhere.push("created_at <= ?"); branchValues.push(cursor[0]); }
@@ -494,7 +494,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const q = args[0] as FinanceLedgerPageQuery;
       const limit = Math.max(1, Math.min(100, Math.trunc(Number(q.limit) || 25)));
       const filters = ["collection='ledger'"];
-      const filterValues: unknown[] = [];
+      const filterValues: string[] = [];
       if (q.referenceId) {
         const [orders] = await scope.connection.execute<RowDataPacket[]>(
           "SELECT entity_key AS id FROM community_entity_records WHERE collection='orders' AND unique_key=? LIMIT 1",
@@ -511,7 +511,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       }
       const filterPredicate = filters.join(" AND ");
       const where = [...filters];
-      const values: unknown[] = [...filterValues];
+      const values: (string | number)[] = [...filterValues];
       if (q.cursor) {
         let cursor: [string, string];
         try { cursor = JSON.parse(Buffer.from(q.cursor, "base64url").toString("utf8")) as [string, string]; }
@@ -558,7 +558,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const page = Math.max(1, Math.min(100_000, Math.trunc(Number(rawPage) || 1)));
       const pageSize = Math.max(1, Math.min(100, Math.trunc(Number(rawPageSize) || 20)));
       const where = ["u.collection='users'", "u.lookup_a IS NOT NULL", "NOT EXISTS (SELECT 1 FROM community_entity_records s WHERE s.collection='staff' AND s.entity_key=u.entity_key)"];
-      const values: unknown[] = [];
+      const values: (string | number)[] = [];
       if (query) {
         where.push("(LOCATE(?,LOWER(COALESCE(u.lookup_b,'')))>0 OR LOCATE(?,LOWER(COALESCE(u.lookup_c,'')))>0 OR LOCATE(?,LOWER(COALESCE(u.lookup_d,'')))>0)");
         values.push(query, query, query);
@@ -576,7 +576,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       return { handled: true, value: rows[0] ? decodeEntityDocument("users", rows[0].document) : null };
     }
     if (method === "findOtherConsumerUserByPhone") {
-      const [phone, excludeUserId] = args.map(String);
+      const [phone, excludeUserId] = args as [string, string];
       const [rows] = await scope.connection.execute<EntityRow[]>("SELECT u.collection,u.entity_key AS entityKey,u.document FROM community_entity_records u WHERE u.collection='users' AND u.lookup_a IS NOT NULL AND u.lookup_c=? AND u.entity_key<>? AND NOT EXISTS (SELECT 1 FROM community_entity_records s WHERE s.collection='staff' AND s.entity_key=u.entity_key) ORDER BY u.entity_key LIMIT 1", [phone, excludeUserId]);
       return { handled: true, value: rows[0] ? decodeEntityDocument("users", rows[0].document) : null };
     }
@@ -640,7 +640,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const [kind, query] = args as ["cancellations" | "quality" | "windows" | "exceptions" | "notifications", { page: number; pageSize: number; status?: string; allowedStatuses?: readonly string[]; sourceStage?: string }];
       if (!["cancellations", "quality", "windows", "exceptions", "notifications"].includes(kind)) throw new Error(`Unsupported operations queue: ${kind}`);
       const where = ["collection=?"];
-      const values: unknown[] = [kind];
+      const values: (string | number)[] = [kind];
       const statuses = query.allowedStatuses ?? (query.status ? [query.status] : undefined);
       if (statuses) {
         where.push(statuses.length ? `record_status IN (${statuses.map(() => "?").join(",")})` : "1=0");
@@ -695,7 +695,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const page = Math.max(1, Math.trunc(query.page ?? 1));
       const pageSize = Math.max(1, Math.min(10_000, Math.trunc(query.pageSize ?? 100)));
       const where = ["o.collection='orders'"];
-      const values: unknown[] = [];
+      const values: (string | number)[] = [];
       if (query.userId) { where.push("o.lookup_a=?"); values.push(query.userId); }
       if (query.status) { where.push("o.record_status=?"); values.push(query.status); }
       if (query.statuses) {
@@ -757,7 +757,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const statuses = Array.isArray(args[0]) ? args[0] as string[] : undefined;
       const excluded = Array.isArray(args[1]) ? args[1] as string[] : undefined;
       const where = ["collection='orders'"];
-      const values: unknown[] = [];
+      const values: (string | number)[] = [];
       if (statuses) {
         where.push(statuses.length ? `record_status IN (${statuses.map(() => "?").join(",")})` : "1=0");
         values.push(...statuses);
@@ -794,7 +794,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const [pointId, planStatuses, campaignStatuses] = args as [string, readonly string[], readonly string[]];
       if (!planStatuses.length && !campaignStatuses.length) return { handled: true, value: 0 };
       const predicates: string[] = [];
-      const values: unknown[] = [pointId];
+      const values: (string | number)[] = [pointId];
       if (planStatuses.length) { predicates.push(`p.record_status IN (${planStatuses.map(() => "?").join(",")})`); values.push(...planStatuses); }
       if (campaignStatuses.length) { predicates.push(`c.record_status IN (${campaignStatuses.map(() => "?").join(",")})`); values.push(...campaignStatuses); }
       const [rows] = await scope.connection.execute<RowDataPacket[]>(
@@ -805,7 +805,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
     }
     if (method === "listPickupCodeCandidates") {
       const [pointId, codeHash, orderNo] = args as [string, string, string | undefined];
-      const params: unknown[] = [pointId, codeHash, pointId];
+      const params: string[] = [pointId, codeHash, pointId];
       let orderFilter = "";
       if (orderNo !== undefined) { orderFilter = " AND o.lookup_d=?"; params.push(orderNo); }
       const [rows] = await scope.connection.execute<Array<EntityRow & { credentialDocument: string | Record<string, unknown> }>>(
@@ -815,9 +815,10 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
          JOIN community_entity_records p ON p.collection='plans' AND p.entity_key=o.lookup_f
          JOIN community_entity_records w ON w.collection='windows' AND w.entity_key=o.entity_key
          WHERE o.collection='orders' AND o.lookup_c=? AND o.record_status='READY_FOR_PICKUP'
-           AND c.lookup_b=? AND c.record_status='ACTIVE' AND c.due_at>UTC_TIMESTAMP(3)
+           AND c.lookup_b=? AND c.record_status='ACTIVE'
            AND p.lookup_b=? AND p.record_status='ARRIVED'
-           AND w.record_status IN ('ACTIVE','EXTENDED') AND w.due_at>UTC_TIMESTAMP(3)${orderFilter}
+           AND ((JSON_CONTAINS_PATH(w.document, 'one', '$.autoConfirmAt') = 1 AND w.record_status IN ('ACTIVE','HELD'))
+             OR (JSON_CONTAINS_PATH(w.document, 'one', '$.autoConfirmAt') = 0 AND w.record_status IN ('ACTIVE','EXTENDED') AND w.due_at>UTC_TIMESTAMP(3) AND c.due_at>UTC_TIMESTAMP(3)))${orderFilter}
          ORDER BY o.entity_key LIMIT 2`, params,
       );
       const value = await this.ordersFromRows(scope, rows);
@@ -836,7 +837,7 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
       const pageSize = Math.max(1, Math.min(100, Math.trunc(sizeValue)));
       if (!pointIds.length) return { handled: true, value: { items: [], total: 0, page, pageSize } };
       const where = ["o.collection='orders'", "r.collection='pickupReceipts'", `o.lookup_c IN (${pointIds.map(() => "?").join(",")})`, "r.lookup_a=o.entity_key"];
-      const values: unknown[] = [...pointIds];
+      const values: (string | number)[] = [...pointIds];
       if (orderNo) { where.push("o.lookup_d LIKE ?"); values.push(`%${orderNo}%`); }
       const predicate = where.join(" AND ");
       const [counts] = await scope.connection.execute<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM community_entity_records r JOIN community_entity_records o ON o.entity_key=r.lookup_a AND o.collection='orders' WHERE ${predicate}`, values);

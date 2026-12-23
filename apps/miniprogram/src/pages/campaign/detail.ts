@@ -55,6 +55,35 @@ function deliveryCopy(plan: DeliveryPlanDto | null): {
   };
 }
 
+type AreaOrderStatus = "open" | "closed" | "unknown";
+type PurchaseAction = { kind: "buy" | "choose" | "blocked"; label: string };
+
+function getAreaOrderStatus(context: Awaited<ReturnType<typeof loadServiceAreaContext>>, areaId: string): AreaOrderStatus {
+  if (context.selectionChanged || !context.areas) return "unknown";
+  return context.areas.some((area) => area.id === areaId) ? "open" : "closed";
+}
+
+function purchaseAction(view: {
+  campaign: CampaignDto | null;
+  area: ServiceAreaSelection | null;
+  selectedPickupPointId: string;
+  pickupPoint: PickupPointSelection | null;
+  areaOrderStatus: AreaOrderStatus;
+  soldOut: boolean;
+  canBuy: boolean;
+  countdownText: string;
+}): PurchaseAction {
+  if (view.soldOut) return { kind: "blocked", label: "已售罄" };
+  if (!view.canBuy) return { kind: "blocked", label: view.countdownText === "已截单" ? "已截单" : "暂不可购买" };
+  if (view.areaOrderStatus === "closed") return { kind: "blocked", label: "该区域暂不接单" };
+  if (view.areaOrderStatus === "unknown") return { kind: "blocked", label: "暂无法核对自提区域" };
+  if (!view.area || view.pickupPoint?.status !== "ACTIVE" || view.pickupPoint.id !== view.campaign?.deliveryPlan?.pickupPointId)
+    return { kind: "blocked", label: "本团暂不可结算" };
+  if (view.selectedPickupPointId !== view.pickupPoint.id)
+    return { kind: "choose", label: "选择提货方式" };
+  return { kind: "buy", label: "立即购买" };
+}
+
 Page({
   data: {
     campaignId: "",
@@ -78,6 +107,9 @@ Page({
     unformedRuleText: "",
     pickupPoint: null as PickupPointSelection | null,
     canBuy: false,
+    selectedPickupPointId: "",
+    areaOrderStatus: "unknown" as AreaOrderStatus,
+    purchaseAction: { kind: "blocked", label: "暂不可购买" } as PurchaseAction,
     gallery: [] as string[],
     detailImages: [] as Array<{ url: string; failed: boolean }>,
     galleryIndex: 0,
@@ -115,17 +147,24 @@ Page({
       ) ?? null;
       const arrivalText = estimatedArrivalText(campaign);
       const canBuy = isCampaignPurchasable(campaign);
+      const countdownText = cutoffCountdown(campaign.cutoffAt);
+      const selectedPickupPointId = readPickupPointSelection()?.id ?? "";
+      const areaOrderStatus = getAreaOrderStatus(context, campaign.serviceAreaId);
+      const area = context.areas?.find((item) => item.id === campaign.serviceAreaId) ?? null;
+      const soldOut = product.stock - product.soldQuantity <= 0;
       this.setData({
         campaign,
         product,
         gallery: (product.imageUrls?.length ? product.imageUrls : product.imageUrl ? [product.imageUrl] : []).map(url => resolveProductImageUrl(url, getApp<IAppOption>().globalData.apiBaseUrl)).filter(Boolean).slice(0, 5),
         galleryIndex: 0,
         detailImages: (product.detailImageUrls ?? []).slice(0, 10).map(url => ({ url: resolveProductImageUrl(url, getApp<IAppOption>().globalData.apiBaseUrl), failed: false })).filter(item => item.url),
-        area: context.selected,
+        area,
+        selectedPickupPointId,
+        areaOrderStatus,
         deliveryTitle: delivery.title,
         deliveryNote: delivery.note,
         pickupPoint,
-        soldOut: product.stock - product.soldQuantity <= 0,
+        soldOut,
         campaignSoldQuantity,
         progressPercent: Math.min(
           100,
@@ -134,10 +173,11 @@ Page({
         priceText: formatMoney(product.unitPriceCents),
         total: formatMoney(product.unitPriceCents * this.data.quantity),
         cutoffText: formatChinaDateTime(campaign.cutoffAt, true),
-        countdownText: cutoffCountdown(campaign.cutoffAt),
+        countdownText,
         estimatedArrivalText: arrivalText ? `预计到货时段：${arrivalText}` : "到货时间待确认，到货后通知",
         unformedRuleText: unformedRuleText(campaign),
         canBuy,
+        purchaseAction: purchaseAction({ campaign, area, pickupPoint, selectedPickupPointId, areaOrderStatus, soldOut, canBuy, countdownText }),
       });
       this.startCountdown();
     } catch (error) {
@@ -179,13 +219,18 @@ Page({
         void this.loadCampaign(this.data.campaignId, this.data.skuId || undefined);
       return;
     }
+    const campaign = this.data.campaign;
     try {
-      this.setData({
-        area: (await loadServiceAreaContext(this.data.campaign.serviceAreaId))
-          .selected,
-      });
+      const context = await loadServiceAreaContext(campaign.serviceAreaId);
+      const area = context.areas?.find((item) => item.id === campaign.serviceAreaId) ?? null;
+      const areaOrderStatus = getAreaOrderStatus(context, campaign.serviceAreaId);
+      const selectedPickupPointId = readPickupPointSelection()?.id ?? "";
+      if (area?.id !== this.data.area?.id || selectedPickupPointId !== this.data.selectedPickupPointId || areaOrderStatus !== this.data.areaOrderStatus)
+        this.setData({ area, selectedPickupPointId, areaOrderStatus, purchaseAction: purchaseAction({ ...this.data, area, selectedPickupPointId, areaOrderStatus }) });
     } catch {
-      this.setData({ area: null });
+      const areaOrderStatus = "unknown";
+      if (this.data.area || this.data.areaOrderStatus !== areaOrderStatus)
+        this.setData({ area: null, areaOrderStatus, purchaseAction: purchaseAction({ ...this.data, area: null, areaOrderStatus }) });
     }
   },
 
@@ -207,7 +252,11 @@ Page({
     const tick = () => {
       const countdownText = cutoffCountdown(campaign.cutoffAt);
       const canBuy = isCampaignPurchasable(campaign);
-      this.setData({ countdownText, canBuy });
+      if (countdownText !== this.data.countdownText || canBuy !== this.data.canBuy) {
+        const action = purchaseAction({ ...this.data, countdownText, canBuy });
+        const previous = this.data.purchaseAction;
+        this.setData({ countdownText, canBuy, ...(action.kind !== previous.kind || action.label !== previous.label ? { purchaseAction: action } : {}) });
+      }
       if (!canBuy || countdownText === "已截单") this.stopCountdown();
     };
     tick();
@@ -243,20 +292,8 @@ Page({
   },
 
   goCheckout() {
-    if (!this.data.canBuy || this.data.soldOut) return;
-    const point = readPickupPointSelection();
-    if (
-      !point ||
-      point.id !== this.data.campaign?.deliveryPlan?.pickupPointId
-    ) {
-      this.openPickup();
-      return;
-    }
-    if (!this.data.campaign || !this.data.product || !this.data.area) {
-      void wx.showToast({ title: "请先选择本团收货区域", icon: "none" });
-      return;
-    }
-    const draft = this.buildDraft();
+    if (!this.data.canBuy || this.data.soldOut || this.data.areaOrderStatus !== "open") return;
+    const draft = this.buildDraft(false);
     if (!draft) return;
     saveCheckoutDraft(draft);
     void wx.navigateTo({ url: "/pages/checkout/index" });
@@ -271,7 +308,7 @@ Page({
   openLocation() {
     const point = this.data.pickupPoint;
     if (point?.latitude == null || point.longitude == null) {
-      void wx.showToast({ title: "该自提点暂未配置导航坐标", icon: "none" });
+      void wx.showToast({ title: "该自提点暂无导航", icon: "none" });
       return;
     }
     void wx.openLocation({
@@ -285,20 +322,20 @@ Page({
   callPickupPoint() {
     const phone = this.data.pickupPoint?.contactPhone;
     if (!phone) {
-      void wx.showToast({ title: "该自提点暂未配置联系电话", icon: "none" });
+      void wx.showToast({ title: "该自提点暂无电话", icon: "none" });
       return;
     }
     void wx.makePhoneCall({ phoneNumber: phone });
   },
 
-  buildDraft(): CartSnapshot | null {
-    const { campaign, product, area, quantity } = this.data;
-    const point = readPickupPointSelection();
+  buildDraft(requireSelection = true): CartSnapshot | null {
+    const { campaign, product, area, quantity, pickupPoint } = this.data;
+    const point = requireSelection ? readPickupPointSelection() : pickupPoint;
     if (
       !campaign ||
       !product ||
       !area ||
-      !point ||
+      point?.status !== "ACTIVE" ||
       point.id !== campaign.deliveryPlan?.pickupPointId
     )
       return null;
@@ -330,7 +367,7 @@ Page({
 
   async addToCart() {
     const draft = this.buildDraft();
-    if (!draft || this.data.soldOut || !this.data.canBuy) return;
+    if (!draft || this.data.soldOut || !this.data.canBuy || this.data.areaOrderStatus !== "open") return;
     addCartLine(
       {
         source: "cart",

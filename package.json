@@ -27,14 +27,14 @@
     "test:security:browser": "pnpm --filter @hometown/admin-web build && playwright test --config playwright.security.config.ts"
   },
   "devDependencies": {
-    "@playwright/test": "1.51.1",
+    "@playwright/test": "1.55.1",
     "@eslint/js": "9.38.0",
     "@resvg/resvg-js": "2.6.2",
     "@types/node": "24.10.0",
-    "@vitest/coverage-v8": "4.0.3",
+    "@vitest/coverage-v8": "4.1.12",
     "eslint": "9.38.0",
     "typescript": "5.9.3",
     "typescript-eslint": "8.46.2",
-    "vitest": "4.0.3"
+    "vitest": "4.1.12"
   }
 }

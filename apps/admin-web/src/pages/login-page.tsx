@@ -35,7 +35,8 @@ function AccessiblePasswordInput({
   );
 }
 
-const entryBranding = getEntryBranding(typeof window === "undefined" ? "" : window.location.hostname);
+const entryLocation = typeof window === "undefined" ? undefined : window.location;
+const entryBranding = getEntryBranding(entryLocation?.hostname ?? "", entryLocation?.pathname ?? "/");
 
 export function Login({
   done,

@@ -61,6 +61,7 @@ describe("profile page protected entry behavior", () => {
       return value;
     });
     vi.doMock("../../utils/service-area", () => ({
+      readServiceAreaSelection: () => storage.get("selectedServiceArea") ?? null,
       loadServiceAreaContext: options.areaError
         ? vi.fn(async () => {
             throw new Error("GET /api/v1/service-areas failed");
@@ -68,6 +69,7 @@ describe("profile page protected entry behavior", () => {
         : vi.fn(async () => ({ selected: null })),
     }));
     vi.doMock("../../utils/pickup-point", () => ({
+      readPickupPointSelection: () => storage.get("selectedPickupPoint") ?? null,
       loadPickupPoints: vi.fn(async () => ({ points: [], selected: null })),
     }));
     await import("./index");
@@ -143,6 +145,28 @@ describe("profile page protected entry behavior", () => {
     await ordersPage.loadMore();
     expect(readPage).toHaveBeenNthCalledWith(2, 20, nextCursor, "AFTER");
     expect(ordersPage.data.orders).toMatchObject([{ id: refunded.id }, { id: earlierRefund.id }]);
+  });
+
+  it("keeps the same account summary on refresh and clears identity immediately on logout", async () => {
+    const { definition } = await loadPage();
+    const { api } = await import("../../utils/api");
+    storage.set("hometown-demo-customer-session", true);
+    const profile = { displayName: "原账号", phoneNumber: "138****0000" } as Awaited<ReturnType<typeof api.getMyProfile>>;
+    const orders = vi.spyOn(api, "listOrders").mockResolvedValue([{ id: "order-1", status: "PENDING_PAYMENT" } as OrderDto]);
+    const readProfile = vi.spyOn(api, "getMyProfile").mockResolvedValue(profile);
+    await definition.loadSummary();
+    expect(definition.data).toMatchObject({ userName: "原账号", phoneNumber: "138****0000", hasSummary: true, orderTotal: 1 });
+
+    let resolve!: (value: typeof profile) => void;
+    orders.mockResolvedValueOnce([]);
+    readProfile.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const refresh = definition.loadSummary();
+    expect(definition.data).toMatchObject({ userName: "原账号", hasSummary: true, orderTotal: 1 });
+    await definition.logout();
+    expect(definition.data).toMatchObject({ loggedIn: false, userName: "微信用户", phoneNumber: "", hasSummary: false, orderTotal: 0 });
+    resolve(profile);
+    await refresh;
+    expect(definition.data).toMatchObject({ loggedIn: false, userName: "微信用户", phoneNumber: "", orderTotal: 0 });
   });
 
   it("keeps area failures separate from the order summary and offers an area retry", async () => {

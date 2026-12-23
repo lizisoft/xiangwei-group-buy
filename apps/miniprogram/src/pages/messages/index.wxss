@@ -8,3 +8,7 @@
 .reminder-card .ui-text:last-child {font-size:26rpx;color:#626c60;}
 .reminder-card .ui-button {align-self:flex-start;min-height:80rpx;line-height:1.5;display:flex;align-items:center;border:1rpx solid #e9c4ba;background:#fff0eb;color:#a73524;font-size:26rpx;}
 .reminder-card__status {align-self:flex-start;}
+
+.messages-page{padding-right:28rpx;padding-left:28rpx}
+.message-card--unread{border-left:5rpx solid #78936c}
+.message-card>.ui-text{overflow-wrap:anywhere}

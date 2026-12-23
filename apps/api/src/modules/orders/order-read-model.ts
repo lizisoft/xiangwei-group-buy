@@ -1,3 +1,4 @@
+import { qualityEligibility } from "../fulfillment/quality-eligibility.js";
 import type { CommerceStore } from "../core/store.js";
 import type { DeliveryPlan, Order } from "../core/types.js";
 
@@ -31,6 +32,7 @@ export async function buildOrderDeliveryViews(
   store: CommerceStore,
   orders: Order[],
   serverTime?: string,
+  audience: "customer" | "staff" = "customer",
 ) {
   const facts = await store.listOrderDeliveryFacts(
     orders.map((order) => order.id),
@@ -52,7 +54,7 @@ export async function buildOrderDeliveryViews(
 
   const now = Date.parse(serverTime ?? await store.databaseNow());
   return orders.map((order) => {
-    const { items, ...consumerOrder } = order;
+    const { items, homeDelivery, ...consumerOrder } = order;
     const orderRefunds = refunds.get(order.id) ?? [];
     const refundsByException = new Map(
       orderRefunds.map((refund) => [refund.exceptionId, refund]),
@@ -65,19 +67,9 @@ export async function buildOrderDeliveryViews(
       ]);
     const cancellation = cancellations.get(order.id);
     const orderQualityCases = qualityCases.get(order.id) ?? [];
-    const disputedByReceiptAndSku = new Map<string, number>();
-    for (const qualityCase of orderQualityCases)
-      for (const item of qualityCase.items) {
-        const key = `${item.pickupReceiptId}:${item.catalogSkuId}`;
-        disputedByReceiptAndSku.set(
-          key,
-          (disputedByReceiptAndSku.get(key) ?? 0) + item.disputedQuantity,
-        );
-      }
-    const eligibleReceipts = (pickupReceipts.get(order.id) ?? []).filter(
-      (receipt) => Date.parse(receipt.createdAt) + 24 * 60 * 60 * 1000 > now,
-    );
-    const publicPickupReceipts = (pickupReceipts.get(order.id) ?? [])
+    const receipts = order.homeDelivery ? [] : pickupReceipts.get(order.id) ?? [];
+    const eligibility = qualityEligibility(order, receipts, orderQualityCases, now);
+    const publicPickupReceipts = receipts
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((receipt) => {
         const qualityDeadlineAt = new Date(
@@ -98,30 +90,32 @@ export async function buildOrderDeliveryViews(
           })),
         };
       });
-    const qualityDeadlineAt = eligibleReceipts.length
-      ? new Date(
-          Math.max(
-            ...eligibleReceipts.map(
-              (receipt) => Date.parse(receipt.createdAt) + 24 * 60 * 60 * 1000,
-            ),
-          ),
-        ).toISOString()
-      : null;
     return {
       ...consumerOrder,
+      ...(homeDelivery ? { homeDelivery: {
+        method: homeDelivery.method,
+        shippingFeeCents: homeDelivery.shippingFeeCents,
+        address: homeDelivery.address,
+        shipment: homeDelivery.shipment ? {
+          carrier: homeDelivery.shipment.carrier,
+          trackingNumber: homeDelivery.shipment.trackingNumber,
+          submittedAt: homeDelivery.shipment.submittedAt,
+          deliveredAt: homeDelivery.shipment.deliveredAt,
+        } : null,
+      } } : {}),
       items: items.map((item) => {
         const itemAllocations = (allocations.get(order.id) ?? []).filter(
           (allocation) => allocation.orderLineId === item.orderLineId,
         );
         const active = itemAllocations.find(
-          (allocation) => allocation.exceptionQuantity > 0,
+          (allocation) => allocation.exceptionQuantity > allocation.refundedQuantity,
         );
         const pendingRefund = active
           ? refundsByException.get(active.exceptionId)
           : undefined;
         const refundableQuantity = Math.max(
           0,
-          item.exceptionQuantity - item.refundedQuantity,
+          active ? active.exceptionQuantity - active.refundedQuantity : item.exceptionQuantity - item.refundedQuantity,
         );
         return {
           skuId: item.skuId,
@@ -133,17 +127,8 @@ export async function buildOrderDeliveryViews(
           amountCents: item.amountCents,
           fulfilledQuantity: item.fulfilledQuantity,
           pickedUpQuantity: item.pickedUpQuantity,
-          qualityEligibleQuantity: eligibleReceipts.reduce((sum, receipt) => {
-            const pickedUp = receipt.items
-              .filter((value) => value.catalogSkuId === item.skuId)
-              .reduce((quantity, value) => quantity + value.quantity, 0);
-            return (
-              sum -
-              (disputedByReceiptAndSku.get(`${receipt.id}:${item.skuId}`) ??
-                0) +
-              pickedUp
-            );
-          }, 0),
+          qualityEligibleQuantity: (eligibility.available.get(item.skuId) ?? [])
+            .reduce((sum, source) => sum + source.quantity, 0),
           remainingPickupQuantity: Math.max(
             0,
             item.fulfilledQuantity - item.pickedUpQuantity,
@@ -152,7 +137,7 @@ export async function buildOrderDeliveryViews(
           refundedQuantity: item.refundedQuantity,
           refundedAmountCents: item.refundedAmountCents,
           refundStatus:
-            item.refundedQuantity > 0
+            !active && item.refundedQuantity > 0
               ? "SUCCEEDED"
               : (pendingRefund?.status ??
                 (active &&
@@ -166,19 +151,20 @@ export async function buildOrderDeliveryViews(
               : Number(item.refundedAmountCents),
         };
       }),
-      deliveryPlan: publicDeliveryPlan(plans.get(order.deliveryPlanId)),
+      deliveryPlan: order.homeDelivery ? null : publicDeliveryPlan(plans.get(order.deliveryPlanId)),
       communityQualityCases: orderQualityCases,
-      qualityDeadlineAt,
+      qualityDeadlineAt: eligibility.deadlineAt,
       pickupReceipts: publicPickupReceipts,
-      pickupDeadlineAt: pickupWindows.get(order.id)?.deadlineAt ?? null,
-      pickupWindowOpen: ["ACTIVE", "EXTENDED"].includes(
+      pickupAutoConfirmedAt: pickupWindows.get(order.id)?.autoConfirmedAt ?? null,
+      pickupDeadlineAt: pickupWindows.get(order.id)?.autoConfirmAt ? null : pickupWindows.get(order.id)?.deadlineAt ?? null,
+      pickupWindowOpen: ["ACTIVE", "EXTENDED", "HELD"].includes(
         pickupWindows.get(order.id)?.status ?? "",
       ),
       pickupWindow: pickupWindows.get(order.id) ?? null,
       cancellation: cancellation
         ? {
             status: cancellation.status,
-            reason: cancellation.reason,
+            reason: audience === "staff" ? cancellation.reason : "订单取消处理",
             reviewNote: cancellation.reviewNote,
             requestedAt: cancellation.requestedAt,
             refundId: cancellation.refundId,

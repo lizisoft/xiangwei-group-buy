@@ -25,6 +25,10 @@ describe("consumer launch display rules", () => {
       "剩 1天 00:00:02",
     );
     expect(cutoffCountdown(cutoff, Date.parse(cutoff))).toBe("已截单");
+    const timestamp = Date.parse(cutoff);
+    expect(cutoffCountdown(cutoff, timestamp - 27 * 3600_000, "home")).toBe("剩 1天 3小时");
+    expect(cutoffCountdown(cutoff, timestamp - 3660_000, "home")).toBe("剩 1小时 1分钟");
+    expect(cutoffCountdown(cutoff, timestamp - 2000, "home")).toBe("剩 00:00:02");
   });
 
   it("allows an open campaign without an arrival estimate and rejects malformed windows", () => {

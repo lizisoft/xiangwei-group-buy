@@ -10,8 +10,7 @@ import type { PaymentService } from "../payments/payment-service.js";
 import { completeCampaignIfSettled } from "./campaign-completion.js";
 import type { NotificationService } from "../notifications/notification-service.js";
 import type { CommunityOperationsStore } from "./community-operations-store.js";
-/** Paid cancellation preserves the cutoff/dispatch
- * decision and keeps finance as the only post-cutoff refund executor. */
+/** Staff register exceptions, operations decide, and finance executes the refund. */
 export class CommunityOperationsService {
   public constructor(
     private readonly store: CommunityOperationsStore,
@@ -47,99 +46,37 @@ export class CommunityOperationsService {
       batch.campaignId === order.campaignId &&
       (batch.status !== "DRAFT" || batch.dispatchedAt !== null),
     );
-    if (departed || !["PAID_WAITING_CLOSE", "LOCKED", "ALLOCATING"].includes(order.status))
+    if (departed || !order.paidAt || order.homeDelivery?.shipment || !["PAID_WAITING_CLOSE", "LOCKED", "ALLOCATING"].includes(order.status))
       throw new BusinessError("INVALID_STATE_TRANSITION", "订单当前不能取消；发车后应进入履约异常或品质售后处理", 409);
+    const payment = await store.getPaymentByOrderForUpdate(order.id);
+    const facts = await store.listOrderDeliveryFacts([order.id]);
+    if (!payment || payment.status !== "SUCCEEDED" || payment.amountCents !== order.totalCents ||
+        await store.getOrderRefundByOrder(order.id) || facts.partialRefunds.length || facts.allocations.length ||
+        facts.qualityCases.length || facts.pickupReceipts.length)
+      throw new BusinessError("INVALID_STATE_TRANSITION", "支付或履约记录不符合整单异常退款条件", 409);
   }
-  public async requestCancellation(
-    orderId: string,
-    userId: string,
-    reason: string,
-    requestId: string,
+  public async registerCancellation(
+    orderId: string, actorId: string, reason: string, requestId: string,
   ): Promise<CommunityCancellationRequest> {
-    const { value, execute } = await this.store.transaction(async (store) => {
-      const order = await store.getOrderForUpdate(orderId);
-      if (!order || order.userId !== userId)
-        throw new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
-      const existing =
-        await store.getCommunityCancellationRequestByOrderForUpdate(order.id);
-      if (existing)
-        return {
-          value: existing,
-          execute: ["DIRECT_REFUNDING", "REFUNDING"].includes(existing.status),
-        };
-      const campaign = await store.getCampaign(order.campaignId);
-      if (!campaign)
-        throw new BusinessError("RESOURCE_NOT_FOUND", "团期不存在", 404);
-      const batch = (await store.listDispatchBatches()).find(
-        (item) => item.campaignId === campaign.id,
-      );
-      if (
-        batch?.status === "IN_TRANSIT" ||
-        batch?.status === "ARRIVED" ||
-        ["IN_TRANSIT", "READY_FOR_PICKUP", "PICKED_UP", "COMPLETED"].includes(
-          order.status,
-        )
-      )
-        throw new BusinessError(
-          "INVALID_STATE_TRANSITION",
-          "发车后订单应进入履约异常或品质售后处理，不能申请取消",
-          409,
-        );
-      const direct =
-        Date.parse(this.now()) < Date.parse(campaign.cutoffAt) &&
-        order.status === "PAID_WAITING_CLOSE";
-      const value: CommunityCancellationRequest = {
-        id: randomUUID(),
-        orderId: order.id,
-        userId,
-        reason,
-        status: direct ? "DIRECT_REFUNDING" : "PENDING_REVIEW",
-        requestedAt: this.now(),
-        reviewedBy: null,
-        reviewedAt: null,
-        reviewNote: null,
-        financeExecutedBy: null,
-        financeExecutedAt: null,
-        refundId: null,
-      };
-      if (direct) {
-        order.status = transitionOrder(order.status, "REFUNDING");
-        await store.saveOrderStatus(order);
-        for (const item of order.items) {
-          if (
-            !(await store.releaseCampaignInventory(
-              order.campaignId,
-              item.skuId,
-              item.quantity,
-            ))
-          )
-            throw new BusinessError(
-              "INVENTORY_INCONSISTENT",
-              "取消订单释放库存失败",
-              500,
-            );
-        }
-        await this.payments.ensureOrderRefundIntent(store, order.id);
+    return this.store.transaction(async (store) => {
+      const existing = await store.getCommunityCancellationRequestByOrderForUpdate(orderId);
+      if (existing) {
+        if (existing.reason === reason) return existing;
+        throw new BusinessError("INVALID_STATE_TRANSITION", "本单已有取消记录，请查看处理进度", 409);
       }
+      const order = await store.getOrderForUpdate(orderId);
+      if (!order) throw new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
+      await this.assertCancellationBeforeDispatch(store, order);
+      const value: CommunityCancellationRequest = {
+        id: randomUUID(), orderId, userId: order.userId, reason, status: "PENDING_REVIEW",
+        requestedAt: this.now(), reviewedBy: null, reviewedAt: null, reviewNote: null,
+        financeExecutedBy: null, financeExecutedAt: null, refundId: null,
+      };
       if (!(await store.saveCommunityCancellationRequest(value)))
-        throw new BusinessError(
-          "CONCURRENT_MODIFICATION",
-          "取消申请正在处理中，请重试",
-          409,
-        );
-      await this.audit(
-        store,
-        userId,
-        requestId,
-        direct
-          ? "COMMUNITY_CANCELLATION_DIRECT_REFUND"
-          : "COMMUNITY_CANCELLATION_REQUESTED",
-        value,
-      );
-      return { value, execute: direct };
+        throw new BusinessError("CONCURRENT_MODIFICATION", "取消登记发生冲突，请刷新后重试", 409);
+      await this.audit(store, actorId, requestId, "COMMUNITY_CANCELLATION_REGISTERED", value);
+      return value;
     });
-    if (execute) await this.payments.refundOrder(orderId);
-    return value;
   }
   public async reviewCancellation(
     orderId: string,
@@ -210,6 +147,11 @@ export class CommunityOperationsService {
       if (!order)
         throw new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
       await this.assertCancellationBeforeDispatch(store, order);
+      if (order.status === "PAID_WAITING_CLOSE") {
+        for (const item of order.items)
+          if (!(await store.releaseCampaignInventory(order.campaignId, item.skuId, item.quantity)))
+            throw new BusinessError("INVENTORY_INCONSISTENT", "取消订单释放库存失败", 409);
+      }
       order.status = transitionOrder(order.status, "REFUNDING");
       await store.saveOrderStatus(order);
       await this.payments.ensureOrderRefundIntent(store, order.id);
@@ -624,7 +566,7 @@ export class CommunityOperationsService {
           );
       }
       const windows = await store.listCommunityPickupWindowsPastDeadline(
-        now,
+        new Date(Date.parse(now) + 1).toISOString(),
         limit,
       );
       let expired = 0;
@@ -635,9 +577,25 @@ export class CommunityOperationsService {
         if (
           !locked ||
           !["ACTIVE", "EXTENDED"].includes(locked.status) ||
-          locked.deadlineAt >= now
+          (locked.autoConfirmAt ? locked.deadlineAt > now : locked.deadlineAt >= now)
         )
           continue;
+        if (locked.autoConfirmAt) {
+          const order = await store.getOrder(locked.orderId);
+          locked.status = order?.status === "READY_FOR_PICKUP" ? "HELD" : "CLOSED";
+          if (locked.status === "HELD") locked.autoConfirmedAt = now;
+          await store.saveCommunityPickupWindow(locked);
+          if (locked.autoConfirmedAt) {
+            await store.saveAuditLog({
+              id: randomUUID(), actorId: "system", action: "PICKUP_AUTO_CONFIRMED",
+              resourceType: "COMMUNITY_PICKUP_WINDOW", resourceId: locked.orderId,
+              requestId: `pickup-auto-confirm:${locked.orderId}:${locked.autoConfirmAt}`,
+              beforeData: { status: window.status }, afterData: { status: locked.status, autoConfirmedAt: now },
+              createdAt: now,
+            });
+          }
+          continue;
+        }
         locked.status = "EXPIRED_PENDING";
         await store.saveCommunityPickupWindow(locked);
         const plan = await store.getDeliveryPlan(locked.deliveryPlanId);

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { MultiOrderCheckoutRequest, OrderRequest } from "@hometown/api-contracts";
 import {
+  allocateMoney,
   BusinessError,
   moneyCents,
   multiplyMoney,
@@ -10,7 +11,12 @@ import {
 import type { CampaignService } from "../campaigns/campaign-service.js";
 import { isDeliveryPlanReadyForSale } from "../campaigns/sellability.js";
 import type { CommerceStore } from "../core/store.js";
-import type { CheckoutBatch, Order, OrderItem } from "../core/types.js";
+import { getRegionDirectoryEntry } from "../service-areas/region-directory.js";
+import type { CheckoutBatch, HomeDelivery, Order, OrderItem } from "../core/types.js";
+
+function deliveryRegionLabel(path: string): string {
+  return path.split(" / ").filter((part, index, parts) => !index || part !== parts[index - 1]).join(" / ");
+}
 
 /** Capture the campaign's product identity; never rebuild history from catalog. */
 export function orderItemSnapshotName(title: string, skuName: string): string {
@@ -20,24 +26,79 @@ export function orderItemSnapshotName(title: string, skuName: string): string {
   return specification ? `${productTitle} · ${specification}` : productTitle;
 }
 
+type OrderPreview = Omit<Order, "id" | "orderNo" | "createdAt" | "expiresAt" | "paidAt" | "pickedUpAt">;
+
+function checkQuote(expected: number, actual: number): void {
+  if (expected !== actual)
+    throw new BusinessError("VALIDATION_ERROR", "商品金额或运费已更新，请重新核对", 409);
+}
+
+function applyCombinedShipping(previews: OrderPreview[]): void {
+  const shipments = new Map<string, Array<{ order: OrderPreview; delivery: HomeDelivery }>>();
+  for (const order of previews) {
+    if (!order.homeDelivery) continue;
+    const { regionCode, recipient, phone, addressLine } = order.homeDelivery.address;
+    const key = JSON.stringify([regionCode, recipient, phone, addressLine]);
+    const members = shipments.get(key) ?? [];
+    members.push({ order, delivery: order.homeDelivery });
+    shipments.set(key, members);
+  }
+  for (const members of shipments.values()) {
+    const fee = members[0]!.delivery.shippingFeeCents;
+    // The array preserves checkout order, which breaks equal-remainder ties.
+    const weights = members.map(({ order }) => sumMoney(order.items.map((item) => item.amountCents)));
+    const portions = allocateMoney(fee, weights);
+    members.forEach(({ order, delivery }, index) => {
+      const portion = portions[index]!;
+      delivery.shippingFeeCents = portion;
+      order.totalCents = sumMoney([weights[index]!, portion]);
+    });
+  }
+}
+
 export class OrderService {
   public constructor(
     private readonly store: CommerceStore,
     private readonly campaigns: CampaignService,
+    private readonly pickupAutoConfirm48h = false,
+    private readonly deliveryRates: Readonly<Record<string, number>> = {},
   ) {}
+  public homeDeliveryOptions() {
+    return Object.entries(this.deliveryRates).flatMap(([regionCode, fee]) => {
+      const region = getRegionDirectoryEntry(regionCode);
+      return region ? [{ regionCode, label: deliveryRegionLabel(region.path), shippingFeeCents: fee }] : [];
+    });
+  }
+
+  private quoteHomeDelivery(input: NonNullable<OrderRequest["fulfillment"]>): HomeDelivery {
+    const { regionCode, recipient, phone, addressLine } = input.address;
+    const region = getRegionDirectoryEntry(regionCode);
+    const fee = this.deliveryRates[regionCode];
+    if (!region || !fee)
+      throw new BusinessError("VALIDATION_ERROR", "该地区暂无配送到家报价", 409);
+    const cleanText = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ");
+    const street = cleanText(addressLine);
+    const name = cleanText(recipient);
+    if (!name || name.length > 40 || street.length < 4 || street.length > 200)
+      throw new BusinessError("VALIDATION_ERROR", "请核对收件人和详细地址", 400);
+    return {
+      method: "HOME",
+      shippingFeeCents: moneyCents(fee),
+      address: { regionCode, regionName: deliveryRegionLabel(region.path), recipient: name,
+        phone: cleanText(phone).replace(/ /g, ""), addressLine: street },
+    };
+  }
+
   private fingerprint(input: unknown): string {
     return createHash("sha256").update(JSON.stringify(input)).digest("hex");
   }
-  public async preview(
-    userId: string,
-    input: OrderRequest,
-    store: CommerceStore = this.store,
-  ): Promise<
-    Omit<
-      Order,
-      "id" | "orderNo" | "createdAt" | "expiresAt" | "paidAt" | "pickedUpAt"
-    >
-  > {
+  public async preview(userId: string, input: OrderRequest, store: CommerceStore = this.store): Promise<OrderPreview> {
+    const preview = await this.previewGroup(userId, input, store);
+    if (input.fulfillment) checkQuote(input.fulfillment.expectedTotalCents, preview.totalCents);
+    return preview;
+  }
+
+  private async previewGroup(userId: string, input: OrderRequest, store: CommerceStore): Promise<OrderPreview> {
     const campaign = await store.getCampaignForUpdate(input.campaignId);
     if (!campaign)
       throw new BusinessError("RESOURCE_NOT_FOUND", "团期不存在", 404);
@@ -120,6 +181,11 @@ export class OrderService {
         refundedAmountCents: moneyCents(0),
       });
     }
+    const homeDelivery = input.fulfillment && this.quoteHomeDelivery(input.fulfillment);
+    const totalCents = sumMoney([
+      ...items.map((item) => item.amountCents),
+      ...(homeDelivery ? [homeDelivery.shippingFeeCents] : []),
+    ]);
     return {
       userId,
       campaignId: campaign.id,
@@ -127,7 +193,8 @@ export class OrderService {
       pickupPointId: point.id,
       deliveryPlanId: plan.id,
       status: "PENDING_PAYMENT",
-      totalCents: sumMoney(items.map((item) => item.amountCents)),
+      ...(homeDelivery ? { homeDelivery } : this.pickupAutoConfirm48h ? { pickupAutoConfirm48h: true } : {}),
+      totalCents,
       items,
     };
   }
@@ -206,7 +273,7 @@ export class OrderService {
     idempotencyKey: string,
   ): Promise<{ checkoutBatch: CheckoutBatch; orders: Order[] }> {
     return this.store.transaction(async (store) => {
-      const fingerprint = this.fingerprint(input.groups);
+      const fingerprint = this.fingerprint(input.expectedTotalCents === undefined ? input.groups : input);
       const existing = await store.getIdempotencyForUpdate(userId, idempotencyKey);
       if (existing) {
         if (existing.fingerprint !== fingerprint || !existing.checkoutBatchId)
@@ -218,7 +285,19 @@ export class OrderService {
         return { checkoutBatch, orders: orders as Order[] };
       }
 
-      const previews = await Promise.all(input.groups.map((group) => this.preview(userId, group, store)));
+      const previews = await Promise.all(input.groups.map((group) => this.previewGroup(userId, group, store)));
+      const expectedTotal = input.expectedTotalCents;
+      if (expectedTotal !== undefined)
+        input.groups.forEach((group, index) => {
+          if (group.fulfillment) checkQuote(group.fulfillment.expectedTotalCents, previews[index]!.totalCents);
+        });
+      applyCombinedShipping(previews);
+      const totalCents = sumMoney(previews.map((order) => order.totalCents));
+      if (expectedTotal === undefined) {
+        input.groups.forEach((group, index) => {
+          if (group.fulfillment) checkQuote(group.fulfillment.expectedTotalCents, previews[index]!.totalCents);
+        });
+      } else checkQuote(expectedTotal, totalCents);
       for (const preview of previews)
         for (const item of preview.items)
           if (!(await store.reserveCampaignInventory(preview.campaignId, item.skuId, item.quantity)))
@@ -255,7 +334,7 @@ export class OrderService {
         outTradeNo,
         userId,
         orderIds: orders.map((order) => order.id),
-        totalCents: sumMoney(orders.map((order) => order.totalCents)),
+        totalCents,
         status: "PENDING_PAYMENT",
         expiresAt,
         createdAt: new Date(now).toISOString(),
@@ -359,6 +438,8 @@ export class OrderService {
   ): Promise<boolean> {
     const payment = await store.getPaymentByOrderForUpdate(order.id);
     const databaseNow = Date.parse(await store.databaseNow());
+    if (order.paidAt || (payment && !["CREATED", "FAILED"].includes(payment.status)))
+      throw new BusinessError("INVALID_STATE_TRANSITION", "已付款订单不能自助取消，请刷新订单", 409);
     if (payment?.initiationClaimToken && !payment.clientPayload && payment.initiationLeaseUntil && Date.parse(payment.initiationLeaseUntil) > databaseNow)
       throw new BusinessError("CONCURRENT_MODIFICATION", "支付凭据仍在创建，暂不能释放订单库存", 409);
     if (!(await store.cancelPendingOrder(order.id))) return false;
@@ -389,6 +470,8 @@ export class OrderService {
     if (!lockedBatch || lockedBatch.status === "PAID") return 0;
     const batchPayment = await store.getPaymentBatchForUpdate(lockedBatch.id);
     const databaseNow = Date.parse(await store.databaseNow());
+    if (batchPayment && !["CREATED", "FAILED"].includes(batchPayment.status))
+      throw new BusinessError("INVALID_STATE_TRANSITION", "已付款批次不能自助取消，请刷新订单", 409);
     if (batchPayment?.initiationClaimToken && !batchPayment.clientPayload && batchPayment.initiationLeaseUntil && Date.parse(batchPayment.initiationLeaseUntil) > databaseNow)
       throw new BusinessError("CONCURRENT_MODIFICATION", "合并支付凭据仍在创建，暂不能释放订单库存", 409);
     const orders = await Promise.all(lockedBatch.orderIds.map((id) => store.getOrderForUpdate(id)));

@@ -57,6 +57,7 @@ export function registerAuthRoutes(
     privacyNoticeVersion: string;
     webSessions: WebSessions;
     loginProtection: LoginProtection;
+    staffLogoutOnly?: boolean;
   },
 ): void {
   const {
@@ -124,9 +125,24 @@ export function registerAuthRoutes(
     return respond(reply, await loginProtection.run(context(request, binding, "password"), proof.challenge, proof.nonce, request.ip,
       () => adminAuthService.changePassword(actor, input.currentPassword, input.newPassword, request.id, binding)));
   });
+  app.post("/api/v1/auth/admin/logout", async (request, reply) => {
+    if (webSessions.authorization(request) && !request.staffSession) {
+      webSessions.assertSameOrigin(request);
+      webSessions.clear(reply);
+      return reply.status(204).send();
+    }
+    if (!request.staffSession) throw new BusinessError("AUTH_REQUIRED", "请先登录运营后台", 401);
+    await adminAuthService.logout(request.staffAuthorization);
+    webSessions.clear(reply);
+    return reply.status(204).send();
+  });
+  if (dependencies.staffLogoutOnly) return;
+
+  // Keep the existing channel-compatible endpoint for other installations.
   app.post("/api/v1/auth/logout", async (request, reply) => {
     if (webSessions.authorization(request) && !request.staffSession) {
-      webSessions.assertSameOrigin(request); webSessions.clear(reply);
+      webSessions.assertSameOrigin(request);
+      webSessions.clear(reply);
       return reply.status(204).send();
     }
     requireActor(request, [

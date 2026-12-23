@@ -268,12 +268,12 @@ export function Finance({
           ]}
         />
       </section>}
-      {activeRefundTab === "cancellations" && <section aria-label="截单后取消退款">
-        <Typography.Title level={4}>截单后取消退款</Typography.Title>
+      {activeRefundTab === "cancellations" && <section aria-label="异常取消退款">
+        <Typography.Title level={4}>异常取消退款</Typography.Title>
         <OperationsQueueTable
           rowKey="id"
           loadPage={api.cancellationsPage} refreshToken={cancellations} fixedStatus="APPROVED_WAITING_FINANCE"
-          locale={{ emptyText: "暂无待执行的截单后取消退款" }}
+          locale={{ emptyText: "暂无待执行的异常取消退款" }}
           columns={[
             { title: "订单", render: (_, value) => value.orderNo ?? value.orderId },
             { title: "退款金额", render: (_, value) => refundAmountText(value) },

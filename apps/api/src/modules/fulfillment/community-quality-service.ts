@@ -1,3 +1,4 @@
+import { qualityEligibility, verifiedDeliveryAt } from "./quality-eligibility.js";
 import { createHash, randomUUID } from "node:crypto";
 import { BusinessError } from "@hometown/domain";
 import type {
@@ -17,11 +18,7 @@ export type CommunityQualityCaseInput = {
     description: string;
   }>;
 };
-const qualityWindowMs = 24 * 60 * 60 * 1000;
-/**
- * A post-pickup quality report is a customer-service fact, not a fulfilment
- * reversal. In particular, it must never reduce fulfilled or picked-up counts.
- */
+/** Quality claims must never alter the original delivery or actual pickup counts. */
 export class CommunityQualityService {
   public constructor(private readonly store: CommunityQualityStore) {}
   private payloadHash(input: CommunityQualityCaseInput): string {
@@ -44,30 +41,9 @@ export class CommunityQualityService {
     requestId: string,
   ): Promise<CommunityQualityCase> {
     return this.store.transaction(async (store) => {
-      const now = await store.databaseNow();
       const order = await store.getOrderForUpdate(orderId);
       if (!order || order.userId !== userId)
         throw new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
-      if (
-        !["READY_FOR_PICKUP", "PICKED_UP", "COMPLETED"].includes(order.status)
-      )
-        throw new BusinessError(
-          "INVALID_STATE_TRANSITION",
-          "只有已领取订单可以提交品质售后",
-          409,
-        );
-      const eligibleReceipts = (
-        await store.listCommunityPickupReceiptsByOrder(order.id)
-      ).filter(
-        (receipt) =>
-          Date.parse(now) < Date.parse(receipt.createdAt) + qualityWindowMs,
-      );
-      if (!eligibleReceipts.length)
-        throw new BusinessError(
-          "INVALID_STATE_TRANSITION",
-          "品质售后仅支持提货后 24 小时内提交",
-          409,
-        );
       const payloadHash = this.payloadHash(input);
       const duplicate =
         await store.getCommunityQualityCaseByOrderRequestForUpdate(
@@ -86,15 +62,17 @@ export class CommunityQualityService {
       const existing = await store.listCommunityQualityCasesByOrderForUpdate(
         order.id,
       );
-      const disputedByReceiptAndSku = new Map<string, number>();
-      for (const qualityCase of existing)
-        for (const item of qualityCase.items)
-          disputedByReceiptAndSku.set(
-            `${item.pickupReceiptId}:${item.catalogSkuId}`,
-            (disputedByReceiptAndSku.get(
-              `${item.pickupReceiptId}:${item.catalogSkuId}`,
-            ) ?? 0) + item.disputedQuantity,
-          );
+      const now = await store.databaseNow();
+      const eligibility = qualityEligibility(
+        order, order.homeDelivery ? [] : await store.listCommunityPickupReceiptsByOrder(order.id),
+        existing, Date.parse(now),
+      );
+      if (!["READY_FOR_PICKUP", "PICKED_UP", "COMPLETED"].includes(order.status) || !eligibility.deadlineAt)
+        throw new BusinessError(
+          "INVALID_STATE_TRANSITION",
+          "请在实际领取或确认送达后 24 小时内提交品质售后，其他情况请联系平台客服。",
+          409,
+        );
       const items = [] as CommunityQualityCase["items"];
       const salesLines = [] as Array<{
         before: unknown;
@@ -112,18 +90,14 @@ export class CommunityQualityService {
             { catalogSkuId: requested.catalogSkuId },
           );
         let remaining = requested.quantity;
-        for (const receipt of eligibleReceipts) {
-          const pickedUp = receipt.items
-            .filter((item) => item.catalogSkuId === requested.catalogSkuId)
-            .reduce((sum, item) => sum + item.quantity, 0);
-          const key = `${receipt.id}:${requested.catalogSkuId}`;
-          const available = pickedUp - (disputedByReceiptAndSku.get(key) ?? 0);
-          const disputedQuantity = Math.min(available, remaining);
+        for (const source of eligibility.available.get(requested.catalogSkuId) ?? []) {
+          const disputedQuantity = Math.min(source.quantity, remaining);
           if (disputedQuantity <= 0) continue;
           items.push({
             id: randomUUID(),
             communityQualityCaseId: "",
-            pickupReceiptId: receipt.id,
+            pickupReceiptId: source.pickupReceiptId,
+            ...(eligibility.deliveredAt ? { homeDeliveredAt: eligibility.deliveredAt } : {}),
             orderLineId: line.orderLineId,
             catalogSkuId: line.skuId,
             pickedUpQuantitySnapshot: line.pickedUpQuantity,
@@ -131,17 +105,14 @@ export class CommunityQualityService {
             reason: requested.reason,
             description: requested.description,
           });
-          disputedByReceiptAndSku.set(
-            key,
-            (disputedByReceiptAndSku.get(key) ?? 0) + disputedQuantity,
-          );
+          source.quantity -= disputedQuantity;
           remaining -= disputedQuantity;
           if (remaining === 0) break;
         }
         if (remaining > 0)
           throw new BusinessError(
             "VALIDATION_ERROR",
-            "申报数量不能超过 24 小时内领取且尚未申报的数量",
+            "申报数量不能超过 24 小时内领取或送达且尚未申报的数量",
             400,
             {
               catalogSkuId: requested.catalogSkuId,
@@ -331,7 +302,9 @@ export class CommunityQualityService {
         clientRequestId: `quality:${value.id}`,
         deliveryPlanId: order.deliveryPlanId,
         sourceStage: "CUSTOMER_CLAIM",
-        refundAccountingStage: "POST_REVENUE",
+        // Only an actual pickup posts sales revenue. Delivery confirmation
+        // leaves the payment in customer contract liabilities.
+        refundAccountingStage: order.homeDelivery ? "PRE_REVENUE" : "POST_REVENUE",
         status: "REFUND_CONFIRMED",
         responsibility: "PLATFORM",
         registeredBy: value.userId,
@@ -342,11 +315,16 @@ export class CommunityQualityService {
         items: [],
       };
       const allocations: FulfillmentAllocation[] = [];
+      const deliveredAt = verifiedDeliveryAt(order, Date.parse(now));
       for (const item of value.items) {
         const line = order.items.find(
           (candidate) => candidate.orderLineId === item.orderLineId,
         );
-        if (!line?.orderLineId || item.disputedQuantity > line.pickedUpQuantity)
+        if (!line?.orderLineId || line.skuId !== item.catalogSkuId ||
+            (order.homeDelivery
+              ? !deliveredAt || item.homeDeliveredAt !== deliveredAt || item.pickupReceiptId !== null ||
+                item.disputedQuantity > line.quantity - Math.max(line.exceptionQuantity, line.refundedQuantity)
+              : item.disputedQuantity > line.pickedUpQuantity))
           throw new BusinessError(
             "INVENTORY_INCONSISTENT",
             "品质售后销售快照不一致",

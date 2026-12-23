@@ -3,7 +3,7 @@
 .detail-state--error { border-color: #edcbbf; }
 .detail-state .ui-button { color: #3f6b35; font-size: 26rpx; }
 
-.product-hero { position: relative; height: 480rpx; overflow: hidden; background: #ece6d8; }
+.product-hero { position: relative; height: 420rpx; overflow: hidden; background: #f1eee5; }
 .product-hero .ui-image { width: 100%; height: 100%; }
 .product-hero > .ui-text { position: absolute; left: 24rpx; bottom: 24rpx; padding: 8rpx 14rpx; color: #fff; background: rgba(35,49,45,.75); border-radius: 12rpx; font-size: 22rpx; }
 
@@ -39,6 +39,8 @@
 .pickup-card__tools .ui-text { min-width: 76rpx; padding: 12rpx 10rpx; color: #c2412d; text-align: center; background: #fff0eb; border: 1rpx solid #f0b9aa; border-radius: 14rpx; font-size: 22rpx; font-weight: 650; }
 
 .buy-bar { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: 132rpx minmax(0, 1fr) minmax(0, 1.32fr); gap: 12rpx; align-items: center; padding: 14rpx 24rpx calc(14rpx + env(safe-area-inset-bottom)); background: rgba(255,254,250,.98); border-top: 1rpx solid #e6e3d8; box-shadow: 0 -8rpx 24rpx rgba(35,49,45,.06); }
+.buy-bar--single { grid-template-columns: minmax(0, 1fr); }
+.buy-bar__status { display: flex; align-items: center; justify-content: center; min-height: 72rpx; border-radius: 18rpx; background: #f5f2eb; color: #585e56; font-size: 24rpx; font-weight: 650; text-align: center; }
 .stepper { display: grid; grid-template-columns: repeat(3,1fr); align-items: center; height: 72rpx; overflow: hidden; color: #23312d; text-align: center; background: #f5f2eb; border-radius: 18rpx; font-size: 26rpx; }
 .stepper .ui-text { display: flex; align-items: center; justify-content: center; min-height: 72rpx; }
 .stepper .ui-text:first-child, .stepper .ui-text:last-child { color: #c2412d; font-size: 28rpx; }
@@ -56,3 +58,7 @@
 .product-details__image { display: block; width: 100%; }
 .product-details__failed { padding: 48rpx 24rpx; text-align: center; color: #626c60; font-size: 26rpx; }
 .pickup-photo { width: 112rpx; height: 112rpx; flex: none; border-radius: 16rpx; overflow: hidden; }
+
+.product-hero--empty{height:228rpx}
+.product-summary__title,.pickup-card__content{overflow-wrap:anywhere}
+.product-summary__desc{color:var(--muted)}

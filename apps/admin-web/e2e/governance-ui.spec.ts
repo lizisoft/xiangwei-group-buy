@@ -285,20 +285,19 @@ test("客服、运营、财务和超管从网页完成治理闭环", async ({
     }, { timeout: 15_000, intervals: [250, 500] })
     .toBe(200);
 
-  for (const value of [cancelA, cancelB]) {
-    const response = await staffFetch(request, `${apiBase}/api/v1/orders/${value.id}/cancel`, {
-      method: "POST",
-      headers: {
-        "x-demo-user-id": value.userId,
-        "x-demo-role": "USER",
-        "content-type": "application/json",
-      },
-      data: { reason: "截单后需要运营审核的取消申请" },
-    });
-    expect(response.status(), await response.text()).toBe(200);
-  }
-
   await page.goto("/");
+  await completeTemporaryPasswordInBrowser(page, customerService.username, customerService.temporaryPassword, password);
+  await expect(page.getByRole("heading", { name: "售后与异常" })).toBeVisible();
+  for (const value of [cancelA, cancelB]) {
+    await page.goto(`/?page=orders&orderId=${value.id}`);
+    const register = page.getByRole("button", { name: "登记异常取消" });
+    await expect(register).toBeDisabled();
+    await page.getByLabel("异常原因").fill("发货前发现商品供应异常");
+    await register.click();
+    await expect(page.getByText(/取消申请：取消审核中/)).toBeVisible();
+  }
+  await page.goto("/");
+  await logout(page);
   await completeTemporaryPasswordInBrowser(page, operator.username, operator.temporaryPassword, password);
   await expect(page.getByRole("heading", { name: "运营工作台" })).toBeVisible();
   await page.getByRole("menuitem", { name: "售后与异常" }).click();
@@ -320,7 +319,7 @@ test("客服、运营、财务和超管从网页完成治理闭环", async ({
   await completeTemporaryPasswordInBrowser(page, finance.username, finance.temporaryPassword, password);
   await expect(page.getByRole("heading", { name: "退款待办" })).toBeVisible();
   await page.getByRole("tab", { name: "取消退款", exact: true }).click();
-  const financeCancellation = page.getByRole("region", { name: "截单后取消退款" }).getByRole("row").filter({ hasText: cancelA.orderNo });
+  const financeCancellation = page.getByRole("region", { name: "异常取消退款" }).getByRole("row").filter({ hasText: cancelA.orderNo });
   await expect(
     financeCancellation.getByRole("button", { name: "执行退款" }),
   ).toBeVisible();
@@ -435,7 +434,7 @@ test("客服、运营、财务和超管从网页完成治理闭环", async ({
   const areaInterest = (await intent.json()).data as { id: string };
 
   await logout(page);
-  await completeTemporaryPasswordInBrowser(page, customerService.username, customerService.temporaryPassword, password);
+  await loginInBrowser(page, customerService.username, password);
   await expect(page.getByRole("heading", { name: "售后与异常" })).toBeVisible();
   for (const value of [qualityA, qualityB]) {
     const row = page.getByRole("row").filter({ hasText: value.orderNo });

@@ -42,7 +42,7 @@ const ORDER_TRANSITIONS: Readonly<Record<OrderStatus, readonly OrderStatus[]>> =
   PAID_WAITING_CLOSE: ['LOCKED', 'CANCELLING', 'REFUNDING'],
   LOCKED: ['ALLOCATING', 'REFUNDING'],
   ALLOCATING: ['IN_TRANSIT', 'REFUNDING'],
-  IN_TRANSIT: ['READY_FOR_PICKUP', 'REFUNDING'],
+  IN_TRANSIT: ['READY_FOR_PICKUP', 'COMPLETED', 'REFUNDING'],
   // A community window can close after a documented residual loss/refund.
   // This is fulfilment completion, never a customer order cancellation.
   READY_FOR_PICKUP: ['PICKED_UP', 'REFUNDING', 'COMPLETED'],

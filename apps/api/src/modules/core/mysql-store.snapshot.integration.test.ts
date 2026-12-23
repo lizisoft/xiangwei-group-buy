@@ -42,11 +42,14 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
   let first: MysqlStore;
   let second: MysqlStore;
   let control: Pool;
+  let entity: boolean;
   beforeAll(async () => {
     first = MysqlStore.create(databaseUrl!);
     second = MysqlStore.create(databaseUrl!);
     control = mysql.createPool({ uri: databaseUrl!, timezone: "Z" });
     await first.health();
+    const [rows] = await control.query<RowDataPacket[]>("SELECT mode FROM community_entity_store_state WHERE id=1");
+    entity = rows[0]?.mode === "ENTITY";
   });
   afterAll(async () => {
     await Promise.all([first.close(), second.close(), control.end()]);
@@ -54,6 +57,17 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
   async function stored() {
     const [rows] = await control.query<RowDataPacket[]>("SELECT CAST(payload AS CHAR) AS payload, CAST(updated_at AS CHAR) AS updatedAt FROM community_product_state WHERE id=1");
     return rows[0];
+  }
+
+  async function hasPersistedEntry(collection: "deletedAccessRoleIds" | "sessions" | "passwordChangeTokens", key: string) {
+    if (entity) {
+      const [rows] = await control.execute<RowDataPacket[]>("SELECT 1 FROM community_entity_records WHERE collection=? AND entity_key=?", [collection, key]);
+      return rows.length === 1;
+    }
+    const state = JSON.parse(String((await stored())!.payload));
+    return collection === "deletedAccessRoleIds"
+      ? state[collection].includes(key)
+      : state[collection].some(([entryKey]: [string, unknown]) => entryKey === key);
   }
 
   it("rechecks revoked custom permissions after acquiring the cross-connection write lock", async () => {
@@ -93,14 +107,13 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
     const reopened = MysqlStore.create(databaseUrl!);
     try {
       expect(await reopened.getAccessRole(role.id)).toBeNull();
-      const state = JSON.parse(String((await stored())!.payload)) as { deletedAccessRoleIds: string[] };
-      expect(state.deletedAccessRoleIds).toContain(role.id);
+      expect(await hasPersistedEntry("deletedAccessRoleIds", role.id)).toBe(true);
     } finally {
       await reopened.close();
     }
   });
 
-  it("loads one plain SELECT for repeated/nested reads and never persists", async () => {
+  it("uses one unlocked snapshot for repeated/nested reads and never persists", async () => {
     const value = { ...user(), wechatOpenId: `snapshot-${randomUUID()}` };
     await first.saveUser(value);
     const before = await stored();
@@ -123,9 +136,13 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
       });
       expect(acquisition).toHaveBeenCalledTimes(1);
       const queries = querySpies.flatMap(spy => spy.mock.calls.map(call => String(call[0])));
-      expect(queries.filter(query => query === "SELECT payload FROM community_product_state WHERE id=1")).toHaveLength(1);
+      expect(queries.filter(query => query === "SELECT payload FROM community_product_state WHERE id=1")).toHaveLength(entity ? 0 : 1);
       expect(queries.filter(query => query === "SELECT mode FROM community_entity_store_state WHERE id=1")).toHaveLength(1);
-      expect(queries).toHaveLength(2);
+      if (entity) {
+        expect(queries).toContain("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+      } else {
+        expect(queries).toHaveLength(2);
+      }
       expect(queries.some(query => /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(query))).toBe(false);
       expect(queries.some(query => /\bFOR\s+UPDATE\b/i.test(query))).toBe(false);
       expect(await stored()).toEqual(before);
@@ -274,11 +291,13 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
     const tokenHash = randomUUID();
     await first.saveUser(value);
     await first.saveAuthSession({ tokenHash, userId: value.id, expiresAt: "2000-01-01T00:00:00.000Z", createdAt: value.createdAt });
-    const before = JSON.parse(String((await stored())!.payload)) as { sessions: Array<[string, unknown]> };
-    expect(before.sessions.some(([key]) => key === tokenHash)).toBe(true);
-    expect(await first.getAuthSession(tokenHash)).toBeNull();
-    const after = JSON.parse(String((await stored())!.payload)) as { sessions: Array<[string, unknown]> };
-    expect(after.sessions.some(([key]) => key === tokenHash)).toBe(false);
+    try {
+      expect(await hasPersistedEntry("sessions", tokenHash)).toBe(true);
+      expect(await first.getAuthSession(tokenHash)).toBeNull();
+      expect(await hasPersistedEntry("sessions", tokenHash)).toBe(false);
+    } finally {
+      await first.deleteAuthSession(tokenHash);
+    }
   });
 
   it("reads pickup windows without changing aggregate updated_at", async () => {
@@ -309,11 +328,10 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
     const expired = await first.readSnapshot(scoped => scoped.listExpiredAuthenticationData("2026-09-28T00:00:00.000Z", 2));
     expect(expired).toEqual({ sessions: [expiredSession], passwordChangeTokens: [expiredPassword] });
     await first.transaction(scoped => scoped.deleteExpiredAuthenticationData("2026-09-28T00:00:00.000Z", expired.sessions, expired.passwordChangeTokens));
-    const payload = JSON.parse(String((await stored())!.payload)) as { sessions: Array<[string, unknown]>; passwordChangeTokens: Array<[string, unknown]> };
-    expect(payload.sessions.map(([hash]) => hash)).toContain(liveSession);
-    expect(payload.sessions.map(([hash]) => hash)).not.toContain(expiredSession);
-    expect(payload.passwordChangeTokens.map(([hash]) => hash)).toContain(livePassword);
-    expect(payload.passwordChangeTokens.map(([hash]) => hash)).not.toContain(expiredPassword);
+    expect(await hasPersistedEntry("sessions", liveSession)).toBe(true);
+    expect(await hasPersistedEntry("sessions", expiredSession)).toBe(false);
+    expect(await hasPersistedEntry("passwordChangeTokens", livePassword)).toBe(true);
+    expect(await hasPersistedEntry("passwordChangeTokens", expiredPassword)).toBe(false);
   });
 
   it("pure active-session reads reject expiry, revocation and other users without persisting", async () => {
@@ -335,6 +353,7 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
     expect(await first.getActiveAuthSession(key)).toMatchObject({userId: a.id});
     await second.deleteAuthSession(key);
     expect(await first.getActiveAuthSession(key)).toBeNull();
+    await first.deleteAuthSession(otherKey);
   });
 
   it("defaults a newly introduced store method to the locked write path", async () => {
@@ -349,8 +368,13 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
       await first.readSnapshot(async () => {
         await expect(extended[method]!(value)).rejects.toThrow(/Readonly/);
       });
-      await extended[method]!(value);
-      expect(await second.getUser(value.id)).toEqual(value);
+      if (entity) {
+        await expect(extended[method]!(value)).rejects.toThrow(/entity.*plan|plan.*entity/i);
+        expect(await second.getUser(value.id)).toBeNull();
+      } else {
+        await extended[method]!(value);
+        expect(await second.getUser(value.id)).toEqual(value);
+      }
     } finally { Reflect.deleteProperty(MemoryStore.prototype, method); }
   });
 

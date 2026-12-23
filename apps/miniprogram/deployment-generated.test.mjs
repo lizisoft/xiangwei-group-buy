@@ -53,8 +53,9 @@ describe('generated environment configuration', () => {
     const valid = { apiBaseUrl: 'https://saas.liziqi.icu', authMode: 'wechat', subscriptionTemplates: fiveTemplates, demoLoginEnabled: true };
     const resolve = (deployment) => loadGeneratedDeployment({ deployments: { [environment]: deployment } }).resolveDeployment(environment);
     expect(resolve(valid)).toMatchObject({ apiBaseUrl: 'https://saas.liziqi.icu', authMode: 'wechat', demoLoginEnabled: false });
+    expect(resolve({ ...valid, subscriptionTemplates: [] }).subscriptionTemplates).toEqual([]);
+    expect(resolve(undefined).apiBaseUrl).toBe('https://saas.liziqi.icu');
     for (const invalid of [
-      undefined,
       { ...valid, authMode: 'demo' },
       { ...valid, apiBaseUrl: 'http://remote.example.test' },
       { ...valid, apiBaseUrl: 'https://api.example.com' },

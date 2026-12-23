@@ -90,7 +90,7 @@ Page({
   },
   selectCategory(event: WechatMiniprogram.BaseEvent) {
     const activeCategory = event.currentTarget.dataset.category as string;
-    this.setData({ activeCategory, products: activeCategory === "全部" ? this.data.allProducts : this.data.allProducts.filter((item) => item.category === activeCategory), imageRefreshKey: this.data.imageRefreshKey + 1 });
+    this.setData({ activeCategory, products: activeCategory === "全部" ? this.data.allProducts : this.data.allProducts.filter((item) => item.category === activeCategory) });
   },
   openProduct(event: WechatMiniprogram.BaseEvent) {
     void wx.navigateTo({ url: `/pages/campaign/detail?id=${encodeURIComponent(event.currentTarget.dataset.id as string)}&skuId=${encodeURIComponent(event.currentTarget.dataset.sku as string)}` });

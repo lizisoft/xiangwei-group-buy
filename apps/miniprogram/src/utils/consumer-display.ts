@@ -13,6 +13,7 @@ const ORDER_STATUS: Record<string, { text: string; hint: string }> = {
 };
 
 const PICKUP_WINDOW_STATUS: Record<string, string> = {
+  HELD: "已自动确认收货，商品仍在网点，请尽快领取",
   ACTIVE: "请在截止前领取",
   EXTENDED: "已获一次延期，请在新截止前领取",
   EXPIRED_PENDING: "领取已逾期，运营正在确认后续处理",
@@ -48,7 +49,7 @@ export function formatChinaDateTime(value: string, withSeconds = false): string 
   return withSeconds ? `${base}:${pad(china.getUTCSeconds())}` : base;
 }
 
-export function cutoffCountdown(cutoffAt: string, now = Date.now()): string {
+export function cutoffCountdown(cutoffAt: string, now = Date.now(), precision: "second" | "home" = "second"): string {
   const remaining = Date.parse(cutoffAt) - now;
   if (!Number.isFinite(remaining) || remaining <= 0) return "已截单";
   const totalSeconds = Math.floor(remaining / 1000);
@@ -56,6 +57,8 @@ export function cutoffCountdown(cutoffAt: string, now = Date.now()): string {
   const hours = Math.floor((totalSeconds % 86400) / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
+  if (precision === "home" && days > 0) return `剩 ${days}天${hours ? ` ${hours}小时` : ""}`;
+  if (precision === "home" && hours > 0) return `剩 ${hours}小时${minutes ? ` ${minutes}分钟` : ""}`;
   return `剩 ${days ? `${days}天 ` : ""}${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
 }
 

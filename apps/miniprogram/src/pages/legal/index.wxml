@@ -8,20 +8,20 @@
     <text class="ui-text legal-title">用户服务协议</text>
     <text class="ui-text legal-meta">版本：{{privacyVersion}}</text>
     <text class="ui-text legal-heading">一、服务内容</text>
-    <text class="ui-text">“乡味集”提供团购商品浏览、下单支付、订单查询、固定自提点领取及售后服务。商品以团期页面、订单页展示的信息为准。</text>
+    <text class="ui-text">“乡味集”提供团购商品浏览、下单支付、订单查询、固定自提点领取、配送到家及售后服务。商品以团期页面、订单页展示的信息为准。</text>
     <text class="ui-text legal-heading">二、下单与领取</text>
-    <text class="ui-text">下单前请确认团期、商品数量及固定自提点。支付成功后，平台按团期统一备货与配送；预计到货时间如有变化，将在订单和消息中心更新。到货后请凭有效取货码领取。</text>
+    <text class="ui-text">下单前请确认团期、商品数量和履约方式。选择自提，请核对固定自提点，到货后凭有效取货码领取。选择配送到家，请核对收件信息，快递按订单地址配送。</text>
     <text class="ui-text legal-heading">三、退款与售后</text>
-    <text class="ui-text">未达到成团规则的订单将按团期规则原路退款。商品质量或履约问题请在订单可售后期间提交申请，平台会依据订单与商品信息处理。</text>
+    <text class="ui-text">未达到成团规则的订单将按团期规则原路退款。付款后不能自助取消或退款。实际领取或确认送达后 24 小时内可申请品质售后，其他异常请联系客服。平台会依据订单与商品信息处理。</text>
     <text class="ui-text legal-heading">四、联系我们</text>
-    <text class="ui-text">如需帮助，请通过小程序“我的—客服”联系平台。平台会在合理期限内处理服务咨询与投诉。</text>
+    <text class="ui-text">如需帮助，请通过小程序“我的—帮助与客服”联系平台。平台会在合理期限内处理服务咨询与投诉。</text>
   </view>
 
   <view wx:else class="ui-view legal-card">
     <text class="ui-text legal-title">隐私说明</text>
     <text class="ui-text legal-meta">版本：{{privacyVersion}}</text>
     <text class="ui-text legal-heading">一、我们处理哪些信息</text>
-    <text class="ui-text">为完成微信登录、下单、支付、固定自提点领取和售后，我们会处理微信授权产生的账号标识、订单信息和自提点选择。首次登录时，在你主动授权后获取并绑定经微信验证的手机号，用于账号绑定、订单联系、取货及售后，不用于营销。拒绝授权可以继续浏览；已绑定后，后续微信登录无需重复授权手机号。</text>
+    <text class="ui-text">为完成微信登录、下单、支付、自提、配送到家和售后，我们会处理微信授权产生的账号标识、订单信息和自提点选择。选择配送到家时，还会处理收件人姓名、联系电话和收货地址。首次登录时，在你主动授权后获取并绑定经微信验证的手机号，用于账号绑定、订单联系、取货及售后，不用于营销。拒绝授权可以继续浏览；已绑定后，后续微信登录无需重复授权手机号。</text>
     <text class="ui-text legal-heading">二、开通意向登记</text>
     <text class="ui-text">当你主动登记区域开通意向时，我们会收集所在地区、联系人姓名和中国大陆手机号，仅用于评估该区域的服务需求及通知开通进展，不用于营销转售。</text>
     <text class="ui-text legal-heading">三、保存与保护</text>

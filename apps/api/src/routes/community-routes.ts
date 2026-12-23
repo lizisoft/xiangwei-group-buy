@@ -2,6 +2,7 @@ import { actorCan } from "../modules/auth/access-control.js";
 import { operationsPageSchema } from "./operations-pagination.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  cancelOrderSchema,
   communityArrivalSchema,
   communityCancellationReviewSchema,
   communityPickupDispositionSchema,
@@ -79,7 +80,7 @@ export function registerCommunityRoutes(
         (await store.listOrdersByCampaign(campaign.id))
           .filter(
             (order) =>
-              order.paidAt &&
+              !order.homeDelivery && order.paidAt &&
               ["LOCKED", "ALLOCATING", "IN_TRANSIT", "READY_FOR_PICKUP"].includes(
                 order.status,
               ),
@@ -193,6 +194,12 @@ export function registerCommunityRoutes(
       };
     },
   );
+  app.post("/api/v1/admin/community/orders/:id/cancellation/register", async (request) => {
+    const actor = requireActor(request, ["CUSTOMER_SERVICE", "SUPER_ADMIN"]);
+    const id = identifierSchema.parse((request.params as { id: string }).id);
+    const { reason } = cancelOrderSchema.required().parse(request.body);
+    return { data: await communityOperations.registerCancellation(id, actor.userId, reason, request.id) };
+  });
   app.post(
     "/api/v1/admin/community/orders/:id/cancellation/review",
     async (request) => {

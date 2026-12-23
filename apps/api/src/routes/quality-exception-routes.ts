@@ -89,6 +89,7 @@ export function registerQualityExceptionRoutes(
             orderId: value.orderId,
             orderNo: order?.orderNo ?? null,
             status: value.status,
+            homeDeliveredAt: value.items[0]?.homeDeliveredAt ?? null,
             registeredAt: value.registeredAt,
             acceptedBy: value.acceptedBy,
             acceptedAt: value.acceptedAt,

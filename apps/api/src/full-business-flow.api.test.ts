@@ -143,12 +143,36 @@ describe('registered consumer and authenticated staff full business flow', () =>
     await unchanged(() => request({ method: 'POST', url: '/api/v1/orders', headers: orderHeaders, payload: { ...checkout, items: [{ skuId: sku.id, quantity: 3 }] } }, 409));
     await unchanged(() => request({ method: 'GET', url: `/api/v1/orders/${order.id}`, headers: otherCustomer }, 403));
     await unchanged(() => request({ method: 'POST', url: `/api/v1/orders/${order.id}/pay`, headers: otherCustomer }, 404));
-    await post(`/api/v1/orders/${order.id}/pay`, customer);
+    const tradeLink = `/api/v1/orders/by-trade-no?tradeNo=${encodeURIComponent(order.orderNo)}`;
+    expect(await get(tradeLink, customer)).toEqual({ resource: "order", id: order.id });
+    await unchanged(() => request({ method: 'GET', url: tradeLink, headers: otherCustomer }, 404));
+    await unchanged(() => request({ method: 'GET', url: tradeLink }, 401));
+    const orderPayUrl = `/api/v1/orders/${order.id}/pay`;
+    await unchanged(() => request({ method: 'POST', url: orderPayUrl, headers: { ...customer, 'content-type': 'application/json' }, payload: '[]' }, 400));
+    await unchanged(() => request({ method: 'POST', url: orderPayUrl, headers: otherCustomer, payload: {} }, 404));
+    await post(orderPayUrl, customer, {});
     const callback = { eventId: 'full-flow-payment', type: 'TRANSACTION.SUCCESS', orderNo: order.orderNo, providerPaymentId: 'test-provider-payment', amountCents: 3000 };
     await unchanged(() => request({ method: 'POST', url: '/api/v1/payments/wechat/notify', payload: { ...callback, eventId: 'wrong-amount', amountCents: 3001 } }, 409));
     expect((await store.getPaymentByOrder(order.id))?.status).toBe('CREATED');
     await request({ method: 'POST', url: '/api/v1/payments/wechat/notify', payload: callback });
     expect((await snapshot()).status).toBe('PAID_WAITING_CLOSE');
+    const noticeId = randomUUID();
+    await store.createOrderNotificationIfAbsent({
+      id: noticeId, eventKey: `order-read-proof:${order.id}`, userId: registered.userId, orderId: order.id,
+      type: 'SITE_CONFIRMED', title: '领取点已确认', content: '可查看订单', status: 'IN_APP_AVAILABLE',
+      readAt: null, createdAt: new Date().toISOString(), deliveryAttempts: 0,
+      manualCompletedAt: null, manualCompletedBy: null, manualCompletionNote: null,
+      nextAttemptAt: null, deliveryLeaseUntil: null, deliveryClaimToken: null,
+      providerSubmissionAttemptId: null, providerSubmissionStartedAt: null, providerResultRecordedAt: null,
+      providerReceiptId: null, submissionUnknownReason: null, lastDeliveryError: null, deliveredAt: null,
+    });
+    const readUrl = `/api/v1/notifications/${noticeId}/read`;
+    await request({ method: 'POST', url: readUrl, headers: otherCustomer, payload: {} }, 404);
+    await request({ method: 'POST', url: readUrl, headers: customer, payload: { unexpected: 1 } }, 400);
+    expect((await store.getOrderNotification(noticeId))?.readAt).toBeNull();
+    await request({ method: 'POST', url: readUrl, headers: customer, payload: {} }, 204);
+    expect((await store.getOrderNotification(noticeId))?.readAt).toBeTruthy();
+
     const ledgerAfterPay = await store.listLedgerTransactions();
     expect(ledgerAfterPay).toHaveLength(1);
     expect(ledgerAfterPay[0]).toMatchObject({ referenceType: 'ORDER', referenceId: order.id, eventType: 'PAYMENT_SUCCEEDED', lines: [

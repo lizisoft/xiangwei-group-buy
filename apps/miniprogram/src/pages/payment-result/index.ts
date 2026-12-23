@@ -6,9 +6,9 @@ import { navigateToCustomerLogin } from "../../utils/auth-navigation";
 import { PageLoadCoordinator } from "../../utils/page-load-guard";
 import { PageActionCoordinator } from "../../utils/page-action-coordinator";
 import { clearPaymentResultContext, readPaymentResultContext, type PaymentClientOutcome, type PaymentResultResource } from "../../utils/payment-result-context";
-import { payOrder, payOrderCheckout, type PaymentAttemptOutcome } from "../../utils/payment";
+import { isPaymentAttemptOutcome, payOrder, payOrderCheckout, type PaymentAttemptOutcome } from "../../utils/payment";
 
-type PaymentResultState = "PAID" | "CHECKING" | "FAILED" | "CANCELLED" | "EXPIRED" | "CLOSED" | "UNAVAILABLE";
+type PaymentResultState = "PAID" | "CHECKING" | "FAILED" | "PREPAY_FAILED" | "UNSUPPORTED" | "CANCELLED" | "EXPIRED" | "CLOSED" | "UNAVAILABLE";
 interface ResultOrder {
   id: string;
   statusText: string;
@@ -32,20 +32,25 @@ function isPaymentResultResource(value: string | undefined): value is PaymentRes
   return value === "order" || value === "checkout";
 }
 
-function isClientOutcome(value: string | undefined): value is PaymentClientOutcome {
-  return value === "returned" || value === "cancelled" || value === "failed" || value === "uncertain";
-}
-
 function outcomeState(outcome: PaymentClientOutcome): PaymentResultState {
   if (outcome === "cancelled") return "CANCELLED";
   if (outcome === "failed") return "FAILED";
+  if (outcome === "prepay-failed") return "PREPAY_FAILED";
+  if (outcome === "unsupported") return "UNSUPPORTED";
   return "CHECKING";
 }
 
+function isAwaitingPaymentVerification(data: { status: PaymentResultState; clientOutcome: PaymentClientOutcome; tradeNo: string }): boolean {
+  return !data.tradeNo && (data.status === "CHECKING" ||
+    (data.status === "UNAVAILABLE" && outcomeState(data.clientOutcome) === "CHECKING"));
+}
+
 function copyFor(state: PaymentResultState, latePayment = false): { title: string; message: string } {
-  if (state === "PAID") return { title: "支付成功", message: "可查看订单进度和提货信息。" };
-  if (state === "CHECKING") return { title: "正在确认支付", message: "暂未收到最终结果，请刷新或查看订单；确认期间不要再次支付。" };
-  if (state === "FAILED") return { title: "支付未完成", message: "原订单仍保留，可重试这笔订单或查看订单。" };
+  if (state === "PAID") return { title: "支付成功", message: "可在订单详情中查看进度。" };
+  if (state === "CHECKING") return { title: "正在确认支付", message: "暂未收到最终结果，请刷新支付状态，确认期间不要再次支付。" };
+  if (state === "FAILED") return { title: "微信支付未完成", message: "订单仍待付款。可查看订单或重试这笔付款。" };
+  if (state === "PREPAY_FAILED") return { title: "暂时无法发起支付", message: "微信收银台未打开。订单仍待付款，可查看订单或稍后重试这笔付款。" };
+  if (state === "UNSUPPORTED") return { title: "当前无法使用微信支付", message: "订单仍待付款。可先查看订单，待微信支付可用后从订单继续付款。" };
   if (state === "CANCELLED") return { title: "已取消支付", message: "原订单仍在支付期限内，可继续支付或查看订单。" };
   if (state === "EXPIRED") return { title: "付款期限已过", message: latePayment ? "请在订单查看退款进度；购物车商品仍保留。" : "该订单不能继续支付，购物车商品仍保留，可返回重新结算。" };
   if (state === "CLOSED") return { title: "订单已关闭", message: latePayment ? "请在订单查看退款进度；购物车商品仍保留。" : "请查看订单处理进度，购物车商品仍保留。" };
@@ -57,6 +62,7 @@ Page({
     resource: "" as PaymentResultResource | "",
     id: "",
     clientOutcome: "uncertain" as PaymentClientOutcome,
+    tradeNo: "",
     status: "UNAVAILABLE" as PaymentResultState,
     title: "支付结果",
     message: "正在查询平台订单状态…",
@@ -71,11 +77,13 @@ Page({
     canReturnToCart: false,
   },
   onLoad(options: Record<string, string | undefined>) {
-    if (!isPaymentResultResource(options.resource) || !options.id || !isClientOutcome(options.outcome)) {
+    if (!isPaymentResultResource(options.resource) || !options.id || !isPaymentAttemptOutcome(options.outcome)) {
       this.setData({ title: "支付结果暂不可用", message: "支付订单参数缺失，请从订单列表查看状态。", status: "UNAVAILABLE", error: "支付结果参数无效" });
       return;
     }
-    this.setData({ resource: options.resource, id: options.id, clientOutcome: options.outcome });
+    const tradeNo = options.resource === "checkout" && options.tradeNo?.length === 23 && /^HB[0-9]{13}[A-F0-9]{8}$/.test(options.tradeNo)
+      ? options.tradeNo : "";
+    this.setData({ resource: options.resource, id: options.id, clientOutcome: options.outcome, tradeNo });
   },
   onShow() {
     loadCoordinator.show();
@@ -98,7 +106,7 @@ Page({
     clearPollTimer();
     const guard = loadCoordinator.begin(customerAuth.captureSessionEpoch());
     const loggedIn = customerAuth.isLoggedIn();
-    this.setData({ refreshing: true, loggedIn, error: "" });
+    this.setData({ refreshing: true, loggedIn, error: "", ...(this.data.tradeNo ? { orders: [], amountText: "0.00" } : {}) });
     if (!loggedIn) {
       if (loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch())) {
         this.setData({ refreshing: false, status: "UNAVAILABLE", title: "登录后查看支付状态", message: "支付结果需从你的订单读取；订单不会因此重新创建。" });
@@ -116,7 +124,9 @@ Page({
         else if (batch.status === "CANCELLED") nextState = "CLOSED";
         else if (batch.expired) nextState = "EXPIRED";
         else nextState = outcomeState(this.data.clientOutcome);
-        const copy = copyFor(nextState, latePayment);
+        const copy = this.data.tradeNo
+          ? { title: "合并订单详情", message: batch.status === "PENDING_PAYMENT" && !batch.expired ? "待付款，可查看各笔订单详情。" : copyFor(nextState, latePayment).message }
+          : copyFor(nextState, latePayment);
         const orders = result.orders.map((order) => ({
           id: order.id,
           statusText: orderStatusCopy(order.status).text,
@@ -130,8 +140,8 @@ Page({
           message: copy.message,
           amountText: formatMoney(batch.totalCents),
           orders,
-          canRetry: batch.status === "PENDING_PAYMENT" && !batch.expired && ["FAILED", "CANCELLED"].includes(nextState),
-          canReturnToCart: ["FAILED", "CANCELLED", "EXPIRED", "CLOSED"].includes(nextState),
+          canRetry: !this.data.tradeNo && batch.status === "PENDING_PAYMENT" && !batch.expired && ["FAILED", "CANCELLED", "PREPAY_FAILED"].includes(nextState),
+          canReturnToCart: !this.data.tradeNo && ["FAILED", "CANCELLED", "EXPIRED", "CLOSED"].includes(nextState),
         });
       } else {
         const order = await api.getOrder(this.data.id);
@@ -152,17 +162,19 @@ Page({
           orders: [{
             id: order.id,
             statusText: orderStatusCopy(order.status).text,
-            pickupPointName: order.deliveryPlan?.siteName ?? "自提点信息暂不可用",
-            pickupPointAddress: order.deliveryPlan?.address ?? "",
+            pickupPointName: order.homeDelivery ? "配送到家" : order.deliveryPlan?.siteName ?? "自提点信息暂不可用",
+            pickupPointAddress: order.homeDelivery?.address.regionName ?? order.deliveryPlan?.address ?? "",
             amountText: formatMoney(order.totalCents),
           }],
-          canRetry: order.status === "PENDING_PAYMENT" && !expired && ["FAILED", "CANCELLED"].includes(nextState),
+          canRetry: order.status === "PENDING_PAYMENT" && !expired && ["FAILED", "CANCELLED", "PREPAY_FAILED"].includes(nextState),
           canReturnToCart: ["FAILED", "CANCELLED", "EXPIRED", "CLOSED"].includes(nextState),
         });
       }
       this.setData({ error: "" });
-      if (nextState === "PAID") this.finishConfirmedPayment();
-      else if (nextState === "EXPIRED" || nextState === "CLOSED") this.releaseClosedDraft();
+      if (!this.data.tradeNo) {
+        if (nextState === "PAID") this.finishConfirmedPayment();
+        else if (nextState === "EXPIRED" || nextState === "CLOSED") this.releaseClosedDraft();
+      }
     } catch (error) {
       const ownExpiry = error instanceof AuthExpiredError && error.sessionWasCleared && error.requestEpoch === guard.epoch && customerAuth.captureSessionEpoch() === guard.epoch + 1;
       if (!ownExpiry && !loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch())) return;
@@ -172,11 +184,21 @@ Page({
         return;
       }
       nextState = "UNAVAILABLE";
-      this.setData({ status: nextState, title: copyFor(nextState).title, message: copyFor(nextState).message, error: customerErrorMessage(error, "支付状态查询失败，请稍后重试"), canRetry: false, canReturnToCart: false });
+      const copy = copyFor(nextState);
+      this.setData({
+        status: nextState,
+        title: copy.title,
+        message: isAwaitingPaymentVerification({ ...this.data, status: nextState })
+          ? "请刷新核对这笔付款。确认前请勿重复付款或下单。"
+          : copy.message,
+        error: customerErrorMessage(error, "支付状态查询失败，请稍后重试"),
+        canRetry: false,
+        canReturnToCart: false,
+      });
     } finally {
       if (loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch())) this.setData({ refreshing: false });
     }
-    if (nextState === "CHECKING" && pollAttempts < 5 && loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch())) {
+    if (!this.data.tradeNo && nextState === "CHECKING" && pollAttempts < 5 && loadCoordinator.isCurrent(guard, customerAuth.captureSessionEpoch())) {
       pollAttempts += 1;
       pollTimer = setTimeout(() => { pollTimer = null; void this.refreshStatus(); }, 1200);
     }
@@ -240,10 +262,20 @@ Page({
     }
   },
   openOrder(event: WechatMiniprogram.BaseEvent) {
+    if (isAwaitingPaymentVerification(this.data)) return;
     const id = event.currentTarget.dataset.id as string | undefined;
     if (id) void wx.navigateTo({ url: `/pages/order-detail/index?id=${encodeURIComponent(id)}` });
   },
-  openOrders() { void wx.redirectTo({ url: "/pages/orders/index" }); },
+  openOrders() {
+    if (!isAwaitingPaymentVerification(this.data))
+      void wx.redirectTo({ url: "/pages/orders/index" });
+  },
   openCart() { void wx.switchTab({ url: "/pages/cart/index" }); },
-  openLogin() { navigateToCustomerLogin("orders", "/pages/orders/index"); },
+  openLogin() {
+    if (this.data.tradeNo) {
+      navigateToCustomerLogin("order-detail", `/pages/order-detail/index?id=${encodeURIComponent(this.data.tradeNo)}`);
+      return;
+    }
+    navigateToCustomerLogin("orders", "/pages/orders/index");
+  },
 });

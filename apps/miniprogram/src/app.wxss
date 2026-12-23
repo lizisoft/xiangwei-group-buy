@@ -1,19 +1,21 @@
 page {
   --ink: #23312d;
   --paper: #fffefa;
-  --brand: #c2412d;
+  --brand: #a63729;
   --brand-soft: #fff0eb;
   --success: #3f6b35;
   --line: #e9e7df;
+  --muted: #626c60;
+  --canvas: #faf8f2;
   min-height: 100%;
   color: var(--ink);
-  background: #faf8f2;
+  background: var(--canvas);
   font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 button { border-radius: 18rpx; }
 button::after { border: 0; }
 .primary-button { color: #fff; background: var(--brand); font-weight: 650; box-shadow: none; }
-.primary-button[disabled] { color: #fff; background: #f7aa9a; }
+.primary-button[disabled], .primary-button.ui-disabled { color: #62544d; background: #eedfd6; }
 .ghost-button { color: var(--ink); background: #fffefb; border: 1rpx solid var(--line); }
 .money { font-family: "DIN Alternate", Bahnschrift, sans-serif; font-weight: 650; }
 .money::before { content: "¥"; margin-right: 3rpx; font-size: .65em; }

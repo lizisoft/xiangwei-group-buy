@@ -140,7 +140,7 @@ export class FulfillmentService {
       });
       await store.saveDeliveryPlan(plan);
       for (const order of await store.listOrdersByCampaign(batch.campaignId))
-        if (order.status === "ALLOCATING")
+        if (!order.homeDelivery && order.status === "ALLOCATING")
           await store.transitionOrderStatus(
             order.id,
             ["ALLOCATING"],
@@ -160,12 +160,14 @@ export class FulfillmentService {
   public async getCode(
     orderId: string,
     userId: string,
-  ): Promise<{ code: string; expiresAt: string }> {
+  ): Promise<{ code: string; expiresAt: string | null }> {
     const order = await this.store.getOrder(orderId);
     if (!order)
       throw new BusinessError("RESOURCE_NOT_FOUND", "订单不存在", 404);
     if (order.userId !== userId)
       throw new BusinessError("FORBIDDEN", "无权查看该订单取货码", 403);
+    if (order.homeDelivery)
+      throw new BusinessError("PICKUP_CODE_UNAVAILABLE", "配送到家订单无取货码", 409);
     const credential = await this.store.getPickupCredential(orderId);
     if (!credential || credential.status !== "ACTIVE")
       throw new BusinessError(
@@ -173,6 +175,12 @@ export class FulfillmentService {
         "取货码尚未生成或已使用",
         409,
       );
+    const window = order.pickupAutoConfirm48h
+      ? await this.store.getCommunityPickupWindow(orderId)
+      : null;
+    if (window?.autoConfirmAt && order.status === "READY_FOR_PICKUP" &&
+        ["ACTIVE", "HELD"].includes(window.status))
+      return { code: this.code(orderId), expiresAt: null };
     const expiresAt = Date.parse(credential.expiresAt);
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now())
       throw new BusinessError("PICKUP_CODE_EXPIRED", "取货码已过期", 409);
@@ -289,7 +297,7 @@ export class FulfillmentService {
           409,
         );
       if (
-        ["ACTIVE", "EXTENDED"].includes(window.status) &&
+        !window.autoConfirmAt && ["ACTIVE", "EXTENDED"].includes(window.status) &&
         Date.parse(window.deadlineAt) <= Date.now()
       ) {
         window.status = "EXPIRED_PENDING";
@@ -300,9 +308,9 @@ export class FulfillmentService {
           409,
         );
       }
-      if (!["ACTIVE", "EXTENDED"].includes(window.status))
+      if (!(window.status === "HELD" && window.autoConfirmAt) && !["ACTIVE", "EXTENDED"].includes(window.status))
         throw new BusinessError("PICKUP_CODE_EXPIRED", "订单不能普通核销", 409);
-      if (order.status !== "READY_FOR_PICKUP")
+      if (order.homeDelivery || order.status !== "READY_FOR_PICKUP")
         throw new BusinessError(
           "INVALID_STATE_TRANSITION",
           "订单当前不可核销",
@@ -312,7 +320,7 @@ export class FulfillmentService {
       if (
         !credential ||
         credential.status !== "ACTIVE" ||
-        Date.parse(credential.expiresAt) <= Date.now()
+        (!window.autoConfirmAt && Date.parse(credential.expiresAt) <= Date.now())
       )
         throw new BusinessError(
           "PICKUP_CODE_EXPIRED",
@@ -406,6 +414,10 @@ export class FulfillmentService {
         order.status = transitionOrder(order.status, "PICKED_UP");
         order.status = transitionOrder(order.status, "COMPLETED");
         credential.status = "USED";
+        if (window.autoConfirmAt) {
+          window.status = "CLOSED";
+          await store.saveCommunityPickupWindow(window);
+        }
         await store.savePickupCredential(credential);
         await store.savePickupRecord(order.id, deliveryPlanId, verifierId);
       }

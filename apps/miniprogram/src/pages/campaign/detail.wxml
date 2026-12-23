@@ -1,14 +1,14 @@
 <view wx:if="{{loading}}" class="ui-view detail-state">正在加载商品…</view>
 <view wx:elif="{{error}}" class="ui-view detail-state detail-state--error"><text class="ui-text">{{error}}</text><button class="ui-button" size="mini" bindtap="retryLoad">重新加载</button></view>
 <view wx:else class="ui-view detail">
-  <view class="ui-view product-hero">
+  <view class="ui-view product-hero {{gallery.length ? '' : 'product-hero--empty'}}">
     <swiper wx:if="{{gallery.length}}" class="product-gallery" circular="{{gallery.length > 1}}" bindchange="changeGallery">
       <swiper-item wx:for="{{gallery}}" wx:key="*this"><view class="gallery-slide" bindtap="previewGallery"><product-image src="{{item}}" image-mode="aspectFit" /></view></swiper-item>
     </swiper>
-    <product-image wx:else src="" />
-    <text class="ui-text">{{product.origin}} · 产地直采</text><text wx:if="{{gallery.length > 1}}" class="gallery-count">{{galleryIndex + 1}} / {{gallery.length}}</text>
+    <product-image wx:else src="" label="暂无商品图片" />
+    <text wx:if="{{product.origin && gallery.length}}" class="ui-text">{{product.origin}}</text><text wx:if="{{gallery.length > 1}}" class="gallery-count">{{galleryIndex + 1}} / {{gallery.length}}</text>
   </view>
-  <view class="ui-view product-summary"><view class="ui-view price-row"><text class="ui-text price"><text class="ui-text">¥</text>{{priceText}}</text><text class="ui-text price-tag">团购价</text><text class="ui-text sold">已售 {{product.salesQuantity || 0}} 件</text></view><text class="ui-text product-summary__title">{{product.title}}</text><text class="ui-text product-summary__desc">{{product.skuName}} · 团期集中送达</text></view>
+  <view class="ui-view product-summary"><view class="ui-view price-row"><text class="ui-text price"><text class="ui-text">¥</text>{{priceText}}</text><text class="ui-text price-tag">团购价</text><text class="ui-text sold">已售 {{product.salesQuantity || 0}} 件</text></view><text class="ui-text product-summary__title">{{product.title}}</text><text class="ui-text product-summary__desc">规格 · {{product.skuName}}</text><text wx:if="{{!gallery.length && product.origin}}" class="ui-text product-summary__desc">产地 · {{product.origin}}</text></view>
   <view wx:if="{{product.description}}" class="product-introduction"><text class="content-heading">产品介绍</text><text class="content-copy">{{product.description}}</text></view>
   <view class="ui-view group-card">
     <view class="ui-view group-card__head"><text class="ui-text">{{campaign.groupingMode === 'ALL_POINTS' ? '所有参与点合计成团' : '本点独立成团'}}</text><text class="ui-text">已支付 {{campaignSoldQuantity}} / {{campaign.minTotalQuantity}} 件</text></view>
@@ -17,6 +17,7 @@
     <view class="ui-view countdown">{{countdownText}}</view>
     <view class="ui-view time-row"><text class="ui-text">到货安排</text><text class="ui-text">{{estimatedArrivalText}}</text></view>
     <text class="ui-text group-card__explain">最小成团件数：{{campaign.minTotalQuantity}} 件。{{unformedRuleText}}</text>
+    <text class="ui-text group-card__explain">付款后不能自助取消或退款。实际领取或确认送达后 24 小时内可申请品质售后，其他异常请联系客服。</text>
   </view>
   <view class="ui-view pickup-card">
     <text class="ui-text pickup-card__heading">本团固定自提点</text>
@@ -27,5 +28,13 @@
     </view>
   </view>
   <view wx:if="{{detailImages.length}}" class="product-details"><text class="content-heading">商品详情</text><block wx:for="{{detailImages}}" wx:key="url"><image wx:if="{{!item.failed}}" class="product-details__image" src="{{item.url}}" mode="widthFix" lazy-load data-index="{{index}}" binderror="detailImageFailed" /><view wx:else class="product-details__failed" data-index="{{index}}" bindtap="retryDetailImage">详情图加载失败，点击重试</view></block></view>
-  <view class="ui-view buy-bar"><view class="ui-view stepper"><text class="ui-text" data-step="-1" bindtap="changeQuantity">−</text><text class="ui-text">{{quantity}}</text><text class="ui-text" data-step="1" bindtap="changeQuantity">＋</text></view><button class="ui-button {{!area || soldOut || !canBuy ? 'ui-disabled' : ''}} cart-button" disabled="{{!area || soldOut || !canBuy}}" bindtap="addToCart">加入购物车</button><button class="ui-button {{!area || soldOut || !canBuy ? 'ui-disabled' : ''}} primary-button" disabled="{{!area || soldOut || !canBuy}}" bindtap="goCheckout">{{soldOut ? '已售罄' : (!canBuy ? '暂不可购买' : '立即购买')}}</button></view>
+  <view class="ui-view buy-bar {{purchaseAction.kind !== 'buy' ? 'buy-bar--single' : ''}}">
+    <block wx:if="{{purchaseAction.kind === 'buy'}}">
+      <view class="ui-view stepper"><text class="ui-text" data-step="-1" bindtap="changeQuantity">−</text><text class="ui-text">{{quantity}}</text><text class="ui-text" data-step="1" bindtap="changeQuantity">＋</text></view>
+      <button class="ui-button cart-button" bindtap="addToCart">加入购物车</button>
+      <button class="ui-button primary-button" bindtap="goCheckout">{{purchaseAction.label}}</button>
+    </block>
+    <button wx:elif="{{purchaseAction.kind === 'choose'}}" class="ui-button primary-button" bindtap="goCheckout">{{purchaseAction.label}}</button>
+    <view wx:else class="buy-bar__status"><text>{{purchaseAction.label}}</text></view>
+  </view>
 </view>

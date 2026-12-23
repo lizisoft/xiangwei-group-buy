@@ -2,3 +2,7 @@
 .claim-row{margin:18rpx 0;padding:22rpx;border:1rpx solid #e7e6e0;border-radius:18rpx}.claim-row__header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18rpx;font-weight:700}.claim-empty{padding:26rpx 0;color:#7b828a;font-size:24rpx;line-height:1.5}
 
 .after-sale-page {padding:36rpx 40rpx calc(48rpx + env(safe-area-inset-bottom));}.tip-card {padding:0 0 16rpx;background:transparent;color:#23312d;border-radius:0;}.tip-card .ui-text:first-child {font-size:38rpx;}.tip-card .ui-text:last-child {font-size:26rpx;color:#626c60;line-height:1.7;}.form-card {padding:28rpx;background:#fffefa;border-radius:24rpx;font-size:26rpx;line-height:1.6;}.claim-row {padding:24rpx 0;border:0;border-top:1rpx solid #e9e7df;border-radius:0;}.claim-row__header {gap:16rpx;font-size:26rpx;}.picker {background:white;font-size:26rpx;}.after-sale-page .primary-button,.after-sale-page .secondary-button {width:100%!important;margin:28rpx 0 0!important;padding:20rpx!important;}
+
+.after-sale-page{padding-right:28rpx;padding-left:28rpx}
+.ui-textarea{box-sizing:border-box;max-width:100%;background:#f6f3eb}
+.claim-row__header{gap:12rpx;flex-wrap:wrap}

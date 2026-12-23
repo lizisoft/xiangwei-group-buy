@@ -9,3 +9,7 @@
 .legal-heading { margin-top: 28rpx; color: #33443b; font-size: 26rpx; font-weight:650; }
 
 .legal-page {padding:32rpx 40rpx calc(48rpx + env(safe-area-inset-bottom));}.legal-tabs {padding:0;gap:16rpx;background:transparent;}.legal-page .legal-tab {width:100%!important;box-sizing:border-box;margin:0!important;padding:20rpx 12rpx!important;line-height:1.5;font-size:24rpx;border:1rpx solid #e9e7df;background:#fffefa;border-radius:18rpx;}.legal-page .legal-tab--active {color:#c2412d;border-color:#efab99;background:#fff0e9;box-shadow:none;}.legal-card {padding:26rpx 0;background:transparent;border:0;border-radius:0;font-size:26rpx;line-height:1.9;}.legal-title {font-size:38rpx;}.legal-meta {font-size:24rpx;}.legal-heading {font-size:28rpx;margin-top:32rpx;}
+
+.legal-page{padding-bottom:calc(34rpx + env(safe-area-inset-bottom))}
+.legal-card .ui-text{overflow-wrap:anywhere}
+.legal-tabs{background:#eeebe2}

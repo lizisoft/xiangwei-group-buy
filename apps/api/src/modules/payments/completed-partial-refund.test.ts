@@ -54,7 +54,18 @@ it("keeps the campaign open after the final refund callback until finance confir
 
   const payments = new PaymentService(store, new MockPaymentProvider(), new LedgerService());
   const callback = { eventId: "quality-success", type: "REFUND.SUCCESS", providerRefundNo: "quality", providerRefundId: "quality", status: "SUCCEEDED" as const, bodyHash: "hash" };
-  await payments.handleRefundNotification(callback);
+  const original = (await store.getPaymentByOrder("order"))!;
+  const order = (await store.getOrder("order"))!;
+  const originalPayment = { outTradeNo: order.orderNo, transactionId: original.providerPaymentId!,
+    totalCents: Number(original.amountCents), refundCents: 1000 };
+  for (const mismatch of [
+    { outTradeNo: "unrelated-order" }, { transactionId: "unrelated-wechat-transaction" },
+    { refundCents: 999 }, { totalCents: 999 },
+  ]) await expect(payments.handleRefundNotification({ ...callback, originalPayment: { ...originalPayment, ...mismatch } }))
+    .rejects.toMatchObject({ code: "FINANCIAL_INCONSISTENT" });
+  expect((await store.listPartialRefundsByException("quality"))[0]?.status).toBe("PROCESSING");
+  expect(await store.listLedgerTransactions("quality")).toHaveLength(0);
+  await payments.handleRefundNotification({ ...callback, originalPayment });
   await payments.handleRefundNotification(callback);
   await payments.handleRefundNotification({ ...callback, eventId: "again" });
   expect((await store.getOrder("order"))?.status).toBe("COMPLETED");

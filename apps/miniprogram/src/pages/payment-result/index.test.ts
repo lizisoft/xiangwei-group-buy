@@ -15,6 +15,8 @@ interface PageDefinition {
   onUnload: (this: PageInstance) => void;
   refreshStatus: (this: PageInstance) => Promise<void>;
   retryPayment: (this: PageInstance) => Promise<void>;
+  openOrder: (this: PageInstance, event: { currentTarget: { dataset: { id: string } } }) => void;
+  openOrders: (this: PageInstance) => void;
   finishConfirmedPayment: (this: PageInstance) => void;
   releaseClosedDraft: (this: PageInstance) => void;
 }
@@ -40,7 +42,7 @@ describe("payment result confirmation", () => {
       customerAuth: { captureSessionEpoch: () => 1, isLoggedIn: () => true },
       customerErrorMessage: (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback,
     }));
-    vi.doMock("../../utils/payment", () => payment);
+    vi.doMock("../../utils/payment", async (importOriginal) => ({ ...await importOriginal<object>(), ...payment }));
     vi.doMock("../../utils/auth-navigation", () => ({ navigateToCustomerLogin: vi.fn() }));
     vi.stubGlobal("wx", {
       getStorageSync: (key: string) => storage.get(key),
@@ -52,7 +54,7 @@ describe("payment result confirmation", () => {
     await import("./index");
   });
 
-  function instance(options: { resource: string; id: string; outcome: string }): PageInstance {
+  function instance(options: { resource: string; id: string; outcome: string; tradeNo?: string }): PageInstance {
     const value: PageInstance = {
       data: JSON.parse(JSON.stringify(definition.data)) as Record<string, unknown>,
       setData(patch) { Object.assign(this.data, patch); },
@@ -84,6 +86,61 @@ describe("payment result confirmation", () => {
     expect(api.getOrder).toHaveBeenCalledWith("order-1");
   });
 
+  it.each([
+    ["prepay-failed", "PREPAY_FAILED", "暂时无法发起支付", true],
+    ["unsupported", "UNSUPPORTED", "当前无法使用微信支付", false],
+    ["uncertain", "CHECKING", "正在确认支付", false],
+  ])("renders %s accurately after a pending server result", async (outcome, status, title, canRetry) => {
+    api.getOrder.mockResolvedValue(order("PENDING_PAYMENT"));
+    const page = instance({ resource: "order", id: "order-1", outcome });
+    await definition.refreshStatus.call(page);
+    expect(page.data).toMatchObject({ status, title, canRetry, canReturnToCart: false });
+    expect(payment.payOrder).not.toHaveBeenCalled();
+    definition.onUnload.call(page);
+  });
+
+  it("retries the same checkout batch on prepay failure and never creates another order", async () => {
+    api.getCheckoutBatchPaymentStatus.mockResolvedValue({
+      checkoutBatch: { id: "batch-1", status: "PENDING_PAYMENT", totalCents: 1250, expired: false },
+      orders: [{ id: "order-1", status: "PENDING_PAYMENT", totalCents: 1250, pickupPointName: "定兴自提点", pickupPointAddress: "" }],
+    });
+    payment.payOrderCheckout.mockResolvedValue("unsupported");
+    const page = instance({ resource: "checkout", id: "batch-1", outcome: "prepay-failed" });
+    await definition.refreshStatus.call(page);
+    expect(page.data).toMatchObject({ status: "PREPAY_FAILED", canRetry: true });
+    page.data.visible = true;
+    await definition.retryPayment.call(page);
+    expect(payment.payOrderCheckout).toHaveBeenCalledOnce();
+    expect(payment.payOrderCheckout).toHaveBeenCalledWith("batch-1", expect.any(Function));
+    expect(payment.payOrder).not.toHaveBeenCalled();
+    expect(page.data).toMatchObject({ status: "UNSUPPORTED", canRetry: false });
+  });
+
+  it("closes navigation to payment while the original result is uncertain", async () => {
+    api.getOrder.mockResolvedValue(order("PENDING_PAYMENT"));
+    const page = instance({ resource: "order", id: "order-1", outcome: "uncertain" });
+    await definition.refreshStatus.call(page);
+    expect(page.data.status).toBe("CHECKING");
+    const card = { currentTarget: { dataset: { id: "order-1" } } };
+    definition.openOrder.call(page, card);
+    definition.openOrders.call(page);
+    expect(wx.navigateTo).not.toHaveBeenCalled();
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+    api.getOrder.mockRejectedValueOnce(new Error("网络不可用"));
+    await definition.refreshStatus.call(page);
+    expect(page.data.status).toBe("UNAVAILABLE");
+    definition.openOrder.call(page, card);
+    definition.openOrders.call(page);
+    expect(wx.navigateTo).not.toHaveBeenCalled();
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+
+    api.getOrder.mockResolvedValueOnce(order("PAID_WAITING_CLOSE", "2026-09-28T01:00:00.000Z"));
+    await definition.refreshStatus.call(page);
+    definition.openOrder.call(page, card);
+    expect(wx.navigateTo).toHaveBeenCalledWith({ url: "/pages/order-detail/index?id=order-1" });
+    definition.onUnload.call(page);
+  });
+
   it("shows per-order pickup points and cleans only the unchanged cart after batch confirmation", async () => {
     const group = { campaignId: "campaign-1", campaignTitle: "团期", serviceAreaId: "area-1", serviceAreaName: "幸福区", pickupPointId: "point-1", pickupPointName: "幸福自提点", pickupPointAddress: "幸福路 1 号", items: [{ skuId: "sku-1", title: "番茄", skuName: "份", imageUrl: null, unitPriceCents: 1000, quantity: 1, maxQuantity: 3 }], updatedAt: 12 };
     storage.set("standardCart", { version: 2, groups: [group] });
@@ -107,6 +164,21 @@ describe("payment result confirmation", () => {
     expect(storage.has("standardCart")).toBe(false);
     expect(storage.has("multiCheckoutDraft")).toBe(false);
     expect(storage.has("payment-result-context:checkout:batch-1")).toBe(false);
+  });
+
+  it("shows the WeChat-linked batch without taking payment actions or changing its cart context", async () => {
+    const context = { idempotencyKey: "batch-key", cartGroups: [] };
+    storage.set("payment-result-context:checkout:batch-1", context);
+    api.getCheckoutBatchPaymentStatus.mockResolvedValue({
+      checkoutBatch: { id: "batch-1", status: "PAID", totalCents: 1250, expired: false },
+      orders: [{ id: "order-1", status: "PAID_WAITING_CLOSE", totalCents: 1250, pickupPointName: "定兴自提点", pickupPointAddress: "" }],
+    });
+    const page = instance({ resource: "checkout", id: "batch-1", outcome: "uncertain", tradeNo: "HB1700000000000ABCDEF12" });
+    await definition.refreshStatus.call(page);
+    expect(page.data).toMatchObject({ title: "合并订单详情", status: "PAID", canRetry: false, canReturnToCart: false });
+    expect(storage.get("payment-result-context:checkout:batch-1")).toEqual(context);
+    await definition.retryPayment.call(page);
+    expect(payment.payOrderCheckout).not.toHaveBeenCalled();
   });
 
   it("offers retry only for a server-pending original order and never creates another order", async () => {

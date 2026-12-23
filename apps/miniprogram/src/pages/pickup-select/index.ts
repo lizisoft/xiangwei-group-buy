@@ -3,54 +3,18 @@ import { loadServiceAreaContext, saveServiceAreaSelection, type ServiceAreaSelec
 import { loadPickupPoints, readPickupPointSelection, savePickupPointSelection, type PickupPointSelection } from '../../utils/pickup-point';
 import { isCampaignPurchasable } from '../../utils/consumer-display';
 
-type PickupPointView = PickupPointSelection & { purchasable: boolean; distanceLabel: string; distanceMeters: number | null };
-
-function distanceMeters(from: { latitude: number; longitude: number }, to: PickupPointSelection): number | null {
-  if (to.latitude == null || to.longitude == null) return null;
-  const radians = (degrees: number) => degrees * Math.PI / 180;
-  const latDelta = radians(to.latitude - from.latitude);
-  const lonDelta = radians(to.longitude - from.longitude);
-  const a = Math.sin(latDelta / 2) ** 2 + Math.cos(radians(from.latitude)) * Math.cos(radians(to.latitude)) * Math.sin(lonDelta / 2) ** 2;
-  return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
-}
-
-async function authorizedLocation(): Promise<{ latitude: number; longitude: number } | null> {
-  try {
-    const settings = await new Promise<WechatMiniprogram.GetSettingSuccessCallbackResult>((resolve, reject) => wx.getSetting({ success: resolve, fail: reject }));
-    if (settings.authSetting['scope.userLocation'] !== true) return null;
-    return await new Promise((resolve, reject) => wx.getLocation({ type: 'gcj02', success: (value) => resolve({ latitude: value.latitude, longitude: value.longitude }), fail: reject }));
-  } catch { return null; }
-}
+type PickupPointView = PickupPointSelection & { purchasable: boolean };
 
 async function sortPickupPoints(points: PickupPointSelection[], serviceAreaId: string, campaignId: string): Promise<PickupPointView[]> {
-  const campaignsPromise = (async () => {
-    try { return campaignId ? [await api.getCampaign(campaignId)] : await api.listCampaigns(); }
-    catch { return []; /* Availability is unknown; retain a stable, usable list. */ }
-  })();
-  const locationPromise = Promise.race([
-    authorizedLocation(),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 700)),
-  ]);
-  const [campaigns, location] = await Promise.all([campaignsPromise, locationPromise]);
-  const decorated = points.map((point, index) => {
-    const purchasable = campaigns.some((campaign) => campaign.serviceAreaId === serviceAreaId && campaign.deliveryPlan?.pickupPointId === point.id && isCampaignPurchasable(campaign));
-    const meters = location ? distanceMeters(location, point) : null;
-    return { point, index, purchasable, meters };
-  });
-  const orderWithinAvailability = (items: typeof decorated) => {
-    if (!location) return items.sort((left, right) => left.index - right.index);
-    const located = items.filter((item) => item.meters != null).sort((left, right) => left.meters! - right.meters! || left.index - right.index);
-    let cursor = 0;
-    return items.filter((item) => item.meters != null).map(() => located[cursor++]!)
-      .concat(items.filter((item) => item.meters == null).sort((left, right) => left.index - right.index));
-  };
-  const ordered = [...orderWithinAvailability(decorated.filter((item) => item.purchasable)), ...orderWithinAvailability(decorated.filter((item) => !item.purchasable))];
-  return ordered.map(({ point, purchasable, meters }) => ({
-      ...point,
-      purchasable,
-      distanceMeters: meters,
-      distanceLabel: meters == null ? '' : meters < 1000 ? `${meters}米` : `${(meters / 1000).toFixed(1)}公里`,
-    }));
+  let campaigns: CampaignDto[] = [];
+  try { campaigns = campaignId ? [await api.getCampaign(campaignId)] : await api.listCampaigns(); }
+  catch { /* Retain a usable point list when campaign availability is unknown. */ }
+  const decorated = points.map((point) => ({
+    ...point,
+    purchasable: campaigns.some((campaign) =>
+      campaign.serviceAreaId === serviceAreaId && campaign.deliveryPlan?.pickupPointId === point.id && isCampaignPurchasable(campaign)),
+  }));
+  return [...decorated.filter((point) => point.purchasable), ...decorated.filter((point) => !point.purchasable)];
 }
 
 Page({
@@ -143,7 +107,7 @@ Page({
   openLocation(event: WechatMiniprogram.BaseEvent) {
     const point = this.data.points.find((item) => item.id === event.currentTarget.dataset.id);
     if (point?.latitude == null || point.longitude == null) {
-      void wx.showToast({ title: '该自提点暂未配置导航坐标', icon: 'none' });
+      void wx.showToast({ title: '该自提点暂无导航', icon: 'none' });
       return;
     }
     void wx.openLocation({ latitude: point.latitude, longitude: point.longitude, name: point.name, address: point.address });
@@ -152,7 +116,7 @@ Page({
   callPoint(event: WechatMiniprogram.BaseEvent) {
     const point = this.data.points.find((item) => item.id === event.currentTarget.dataset.id);
     if (!point?.contactPhone) {
-      void wx.showToast({ title: '该自提点暂未配置联系电话', icon: 'none' });
+      void wx.showToast({ title: '该自提点暂无电话', icon: 'none' });
       return;
     }
     void wx.makePhoneCall({ phoneNumber: point.contactPhone });

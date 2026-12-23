@@ -92,7 +92,7 @@ export function registerFulfillmentRoutes(
     await assertActivePickupPointAccess(actor, plan.pickupPointId);
     order ??= await store.getOrderByNo(query.orderNo!);
     if (
-      !order ||
+      !order || order.homeDelivery ||
       order.deliveryPlanId !== plan.id ||
       order.pickupPointId !== plan.pickupPointId
     )

@@ -7,6 +7,7 @@ const username = process.env.BOOTSTRAP_ADMIN_USERNAME;
 const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
 const displayName = process.env.BOOTSTRAP_ADMIN_DISPLAY_NAME;
 const phone = process.env.BOOTSTRAP_ADMIN_PHONE;
+const requirePasswordChange = process.env.BOOTSTRAP_ADMIN_REQUIRE_PASSWORD_CHANGE === "true";
 const rotateConfirmation = process.env.BOOTSTRAP_ADMIN_ROTATE_CONFIRM;
 if (!databaseUrl || !username || !password || !displayName || !phone)
   throw new Error(
@@ -42,9 +43,9 @@ try {
       displayName: validDisplayName,
       phone,
       role: "SUPER_ADMIN",
-      status: "ACTIVE",
+      status: requirePasswordChange ? "PASSWORD_SETUP_REQUIRED" : "ACTIVE",
       createdBy: null,
-      activatedAt: currentStaff?.activatedAt ?? now,
+      activatedAt: requirePasswordChange ? null : currentStaff?.activatedAt ?? now,
       suspendedAt: null,
       suspensionReason: null,
       authorizationVersion,
@@ -58,7 +59,7 @@ try {
         userId,
         password,
         ["SUPER_ADMIN"],
-        false,
+        requirePasswordChange,
         authorizationVersion,
       ),
     );

@@ -295,7 +295,7 @@ export class PaymentService {
     if (!first) throw new BusinessError("FINANCIAL_INCONSISTENT", "结算批次没有子订单", 409);
     let initiated: Awaited<ReturnType<PaymentProvider["initiate"]>>;
     try {
-      initiated = await this.provider.initiate({ ...first, orderNo: checkout.outTradeNo, totalCents: checkout.totalCents }, user?.wechatOpenId ?? null);
+      initiated = await this.provider.initiate({ ...first, orderNo: checkout.outTradeNo, totalCents: checkout.totalCents, items: claim.orders.flatMap((order) => order.items) }, user?.wechatOpenId ?? null);
     } catch (error) {
       if (this.provider.name === "wechat" && error instanceof BusinessError && error.message === "订单剩余支付时间不足，请重新下单") {
         await this.store.savePaymentBatchIfInitiationClaimed({ ...claim.payment, initiationLeaseUntil: null, initiationClaimToken: null }, claimToken);
@@ -721,6 +721,7 @@ export class PaymentService {
         notification.providerRefundNo,
       );
       if (full) {
+        await this.assertRefundNotificationPayment(store, full, notification);
         const providerStatus = notification.status;
         if (
           await store.saveOrderRefundIfStatus(
@@ -749,6 +750,9 @@ export class PaymentService {
       const partial = await store.getPartialRefundByProviderNo(
         notification.providerRefundNo,
       );
+      if (partial) await this.assertRefundNotificationPayment(store, partial, notification);
+      else if (notification.originalPayment)
+        throw new BusinessError("RESOURCE_NOT_FOUND", "退款回调对应退款单不存在", 404);
       const providerStatus = notification.status;
       if (
         partial &&
@@ -828,7 +832,7 @@ export class PaymentService {
     if (!(await claim(id, new Date(now.getTime() + refundLeaseMs).toISOString(), now.toISOString(), token)))
       throw new BusinessError("CONCURRENT_MODIFICATION", "退款正在由其他操作核查", 409);
     let result: Awaited<ReturnType<PaymentProvider["queryRefund"]>>;
-    try { result = await this.provider.queryRefund({ providerRefundNo: refund.providerRefundNo }); }
+    try { result = await this.queryProviderRefund(refund); }
     catch (error) {
       const held = { ...refund, status: "MANUAL_HOLD" as const, submissionLeaseUntil: null, submissionClaimToken: null, lastError: this.errorText(error), manualProviderStatus: null };
       await this.store.transaction(async store => {
@@ -959,12 +963,43 @@ export class PaymentService {
       status: payment.status,
     };
   }
+  private async assertRefundNotificationPayment(
+    store: CommerceStore,
+    refund: OrderRefund | PartialRefund,
+    notification: RefundNotification,
+  ): Promise<void> {
+    await this.assertRefundPayment(refund, notification, store);
+  }
+
+  private async queryProviderRefund(refund: OrderRefund | PartialRefund) {
+    const result = await this.provider.queryRefund({ providerRefundNo: refund.providerRefundNo });
+    if (!("kind" in result)) await this.assertRefundPayment(refund, result, this.store);
+    return result;
+  }
+
+  private async assertRefundPayment(
+    refund: OrderRefund | PartialRefund,
+    response: Pick<RefundNotification, "originalPayment" | "providerRefundId">,
+    store: CommerceStore,
+  ): Promise<void> {
+    const original = response.originalPayment;
+    if (!original) return;
+    const expected = await this.refundRequest(refund, store);
+    if (original.outTradeNo !== expected.outTradeNo ||
+        original.transactionId !== expected.transactionId ||
+        original.totalCents !== expected.totalCents ||
+        original.refundCents !== expected.amountCents ||
+        (expected.knownRefundId && expected.knownRefundId !== response.providerRefundId))
+      throw new BusinessError("FINANCIAL_INCONSISTENT", "微信退款确认与原交易或退款金额不一致", 409);
+  }
+
   private async refundRequest(
     refund: OrderRefund | PartialRefund,
+    store: CommerceStore = this.store,
   ): Promise<RefundRequest> {
     const [order, payment] = await Promise.all([
-      this.store.getOrder(refund.orderId),
-      this.store.getPaymentByOrder(refund.orderId),
+      store.getOrder(refund.orderId),
+      store.getPaymentByOrder(refund.orderId),
     ]);
     if (!order || !payment)
       throw new BusinessError(
@@ -973,7 +1008,7 @@ export class PaymentService {
         404,
       );
     const checkoutBatch = payment.checkoutBatchId
-      ? await this.store.getCheckoutBatch(payment.checkoutBatchId)
+      ? await store.getCheckoutBatch(payment.checkoutBatchId)
       : null;
     if (payment.checkoutBatchId && !checkoutBatch)
       throw new BusinessError("FINANCIAL_INCONSISTENT", "合并支付退款映射缺失", 409);
@@ -982,6 +1017,8 @@ export class PaymentService {
       outTradeNo: checkoutBatch?.outTradeNo ?? order.orderNo,
       amountCents: Number(refund.amountCents),
       totalCents: Number(checkoutBatch?.totalCents ?? payment.amountCents),
+      transactionId: payment.providerPaymentId,
+      knownRefundId: refund.providerRefundId,
     };
   }
   private async assertCheckoutRefundCapacity(
@@ -1175,7 +1212,7 @@ export class PaymentService {
     if (!this.isDue(refund)) return;
     const target = this.refundRecoveryStore<T>(kind);
     try {
-      const result = await this.provider.queryRefund({ providerRefundNo: refund.providerRefundNo });
+      const result = await this.queryProviderRefund(refund);
       const queries = (refund.queryAttempts ?? 0) + 1;
       const recoveryAttempts = this.nextRecoveryCount(refund);
       const exhausted = this.isExhausted(recoveryAttempts);

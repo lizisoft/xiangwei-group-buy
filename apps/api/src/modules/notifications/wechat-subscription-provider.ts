@@ -103,6 +103,12 @@ function renderData(template: string, values: Record<string, string>): Record<st
 
 /** Intentionally fails closed: the caller immediately creates a manual-contact task. */
 export class DisabledSubscriptionMessageProvider implements SubscriptionMessageProvider {
+  public readonly templateIdFor?: (type: OrderNotificationType) => string | undefined;
+
+  constructor(explicitlyDisabled = false) {
+    if (explicitlyDisabled) this.templateIdFor = () => undefined;
+  }
+
   public async send(): Promise<void> { throw new Error('微信订阅消息尚未配置'); }
 }
 

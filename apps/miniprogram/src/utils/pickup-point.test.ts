@@ -51,4 +51,18 @@ describe("pickup-point selection refresh", () => {
     expect(result.selected).toBeNull();
     expect(storage.has("selectedPickupPoint")).toBe(false);
   });
+
+  it("leaves a newly selected point intact when an earlier area request resolves", async () => {
+    const oldPoint = { id: "old", serviceAreaId: "area-1", name: "旧点", address: "旧地址" };
+    const nextPoint = { id: "new", serviceAreaId: "area-2", name: "新点", address: "新地址" };
+    storage.set("selectedPickupPoint", oldPoint);
+    let resolve!: (points: unknown[]) => void;
+    listPickupPoints.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const { loadPickupPoints } = await import("./pickup-point");
+    const pending = loadPickupPoints("area-1");
+    storage.set("selectedPickupPoint", nextPoint);
+    resolve([oldPoint]);
+    expect((await pending).selected).toBeNull();
+    expect(storage.get("selectedPickupPoint")).toEqual(nextPoint);
+  });
 });

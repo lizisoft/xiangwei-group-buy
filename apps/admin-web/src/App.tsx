@@ -28,7 +28,8 @@ export { buildCommunityArrivalRequest } from "./pages/arrival-confirmation-modal
 
 const { Header, Sider, Content } = Layout;
 
-const entryBranding = getEntryBranding(typeof window === "undefined" ? "" : window.location.hostname);
+const entryLocation = typeof window === "undefined" ? undefined : window.location;
+const entryBranding = getEntryBranding(entryLocation?.hostname ?? "", entryLocation?.pathname ?? "/");
 
 function navigationGroupIcon(groupKey: string) {
   if (["dashboard", "products", "campaigns", "orders"].includes(groupKey)) return <AppstoreOutlined aria-hidden="true" />;

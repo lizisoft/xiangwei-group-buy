@@ -1,8 +1,10 @@
+import { showAppModal } from "./app-modal";
 import type { CartSnapshot } from "./cart";
+import type { PaymentAttemptOutcome } from "./payment";
 
 type PaymentResource = "order" | "checkout";
 export type PaymentResultResource = PaymentResource;
-export type PaymentClientOutcome = "returned" | "cancelled" | "failed" | "uncertain";
+export type PaymentClientOutcome = PaymentAttemptOutcome;
 
 export interface PaymentResultContext {
   idempotencyKey: string;
@@ -51,8 +53,8 @@ export function openPaymentResult(
     url,
     fail: () => wx.navigateTo({
       url,
-      fail: () => void wx.showModal({
-        title: "支付结果待确认",
+      fail: () => void showAppModal({
+        title: "请查看订单状态",
         content: "订单已保留。请从订单列表查看状态，勿重复下单。",
         showCancel: false,
       }),

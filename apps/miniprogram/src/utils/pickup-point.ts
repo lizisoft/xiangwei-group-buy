@@ -12,8 +12,10 @@ export function readPickupPointSelection():PickupPointSelection|null{const value
 export function savePickupPointSelection(point:PickupPointSelection):void{wx.setStorageSync(KEY,point);}
 export function clearPickupPointSelection():void{wx.removeStorageSync(KEY);}
 export async function loadPickupPoints(serviceAreaId:string):Promise<{points:PickupPointSelection[];selected:PickupPointSelection|null}>{
+  const initial=readPickupPointSelection();
   const points=await api.listPickupPoints(serviceAreaId);
   const stored=readPickupPointSelection();
+  if (stored?.serviceAreaId !== serviceAreaId || stored.id !== initial?.id) return {points,selected:null};
   const selected=points.find((item)=>item.id===stored?.id)??null;
   if(stored&&!selected)clearPickupPointSelection();
   else if(selected)savePickupPointSelection(selected);

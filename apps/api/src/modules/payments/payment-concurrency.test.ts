@@ -284,6 +284,26 @@ describe("payment and refund concurrency", () => {
     expect(submits).toBe(1);
     expect((await store.getOrder("order"))?.status).toBe("REFUNDED");
   });
+  it("holds a signed success with mismatched original payment facts until a matching query arrives", async () => {
+    const store = await fixture();
+    const originalPayment = { outTradeNo: "ORDER-1", transactionId: "wx-original", totalCents: 1200, refundCents: 1200 };
+    const queryRefund = vi.fn<PaymentProvider["queryRefund"]>()
+      .mockResolvedValueOnce({ providerRefundId: "provider-refund", status: "SUCCEEDED", originalPayment: { ...originalPayment, totalCents: 1201 } })
+      .mockResolvedValueOnce({ providerRefundId: "provider-refund", status: "SUCCEEDED", originalPayment });
+    const service = new PaymentService(store, { ...provider, queryRefund }, new LedgerService());
+    await service.handleNotification({ eventId: "refund-query-original", type: "TRANSACTION.SUCCESS", orderNo: "ORDER-1", providerPaymentId: "wx-original", amountCents: 1200, bodyHash: "refund-query-original" });
+    await service.requestFullRefund("order");
+    let refund = (await store.listOrderRefunds(10))[0]!;
+    await store.saveOrderRefund({ ...refund, nextAttemptAt: new Date(0).toISOString() });
+    await service.reconcileRefunds();
+    refund = (await store.listOrderRefunds(10))[0]!;
+    expect(refund.status).toBe("SUBMISSION_UNKNOWN");
+    expect((await store.getOrder("order"))?.status).toBe("REFUNDING");
+    expect((await store.listLedgerTransactions("order")).some(row => row.eventType === "REFUND_SUCCEEDED")).toBe(false);
+    await store.saveOrderRefund({ ...refund, nextAttemptAt: new Date(0).toISOString() });
+    await service.reconcileRefunds();
+    expect((await store.getOrder("order"))?.status).toBe("REFUNDED");
+  });
   it("records not-found and query-timeout recovery facts without changing the stable full refund number", async () => {
     const store = await fixture();
     let submissions = 0;

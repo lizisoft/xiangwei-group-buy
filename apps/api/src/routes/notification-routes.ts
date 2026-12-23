@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { operationsPageSchema } from "./operations-pagination.js";
 import type { OrderNotificationType } from "../modules/core/types.js";
 import { randomUUID } from "node:crypto";
@@ -8,6 +9,8 @@ import { requireActor } from "../modules/auth/auth.js";
 import type { CommerceStore } from "../modules/core/store.js";
 import type { NotificationService } from "../modules/notifications/notification-service.js";
 import type { SubscriptionMessageProvider } from "../modules/notifications/wechat-subscription-provider.js";
+
+const emptyConsumerCommand = z.strictObject({}).optional();
 
 export interface NotificationRouteDependencies {
   store: CommerceStore;
@@ -26,6 +29,7 @@ export function registerNotificationRoutes(
   });
   app.post("/api/v1/notifications/:id/read", async (request, reply) => {
     const actor = requireActor(request, ["USER", "SUPER_ADMIN"]);
+    emptyConsumerCommand.parse(request.body);
     const id = identifierSchema.parse((request.params as { id: string }).id);
     const value = await store.getOrderNotification(id);
     if (!value || value.userId !== actor.userId)

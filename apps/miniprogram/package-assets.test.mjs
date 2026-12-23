@@ -100,7 +100,25 @@ describe('mini-program upload package assets', () => {
     expect(homeMarkup).toContain('wx:else class="product-photo product-photo--single"');
     expect(homeMarkup).toContain('src="{{product.imageUrls[0]}}"');
     expect(homeMarkup).toContain('class="ui-view home"');
-    expect(homeMarkup).toContain('auto-aspect="{{true}}" image-mode="aspectFit" style="height:auto"');
+    expect(homeMarkup).not.toContain('auto-aspect="{{true}}" image-mode="aspectFit" style="height:auto"');
+    const homeSections = [
+      'class="pickup-card"', 'class="home-promo"', 'class="home-banner"', 'wx:else class="origin-story"',
+      'class="feature-info"', '{{heroCampaign.title}}', '{{countdownText}}', "{{heroCampaign.arrivalText ? '预计到货 ' + heroCampaign.arrivalText : '到货时间待定'}}",
+      '<subscription-reminder class="home-reminder" compact', 'class="category-grid"', 'class="home-search"',
+      'class="campaign-list"', 'class="ui-text product-card__sku"', '{{product.priceText}}',
+    ];
+    let previousSection = -1;
+    for (const section of homeSections) {
+      const position = homeMarkup.indexOf(section);
+      expect(position, section).toBeGreaterThanOrEqual(0);
+      expect(position, section).toBeGreaterThan(previousSection);
+      previousSection = position;
+    }
+    expect(homeMarkup.match(/class="(?:home-banner|origin-story)"/g)).toHaveLength(2);
+    expect(homeMarkup).toContain('wx:if="{{!heroCampaign || campaign.id !== heroCampaign.id}}" class="campaign-group__schedule"');
+    expect(homeMarkup).not.toContain('{{campaign.progressHint}}');
+    expect(homeMarkup).toContain("{{campaign.arrivalText ? '预计到货 ' + campaign.arrivalText : '到货时间待定'}}");
+    expect(homeMarkup).not.toMatch(/正在团购|本期商品统一结算/);
     expect(homeMarkup).not.toContain('wx:for="{{item.imageUrls}}"');
     expect(detailMarkup).toContain('wx:for="{{gallery}}"');
     expect(homeMarkup).toContain('image-mode="aspectFit"');
@@ -120,5 +138,25 @@ describe('mini-program upload package assets', () => {
     expect(homeStyles).toContain('.product-photo--single{position:relative;height:auto;aspect-ratio:auto}');
     expect(homeStyles).toContain('.product-card__price-copy{display:flex;flex:1;min-width:0;flex-direction:column;align-items:flex-start}');
     expect(homeStyles).toContain('overflow-wrap:anywhere');
+  });
+  it('keeps the compact component state and the real product gallery on native elements', () => {
+    const reminderStyles = readFileSync(join(sourceRoot, 'components/subscription-reminder/index.wxss'), 'utf8');
+    const reminderMarkup = readFileSync(join(sourceRoot, 'components/subscription-reminder/index.wxml'), 'utf8');
+    const detailMarkup = readFileSync(join(sourceRoot, 'pages/campaign/detail.wxml'), 'utf8');
+    const checkoutMarkup = readFileSync(join(sourceRoot, 'pages/checkout/index.wxml'), 'utf8');
+    expect(reminderStyles).toContain('.reminder__button--disabled');
+    expect(reminderStyles).not.toContain('[disabled]');
+    expect(reminderMarkup).toContain('disabled="{{busy || loading || !configured}}"');
+    expect(detailMarkup).toContain('wx:else src="" label="暂无商品图片"');
+    expect(checkoutMarkup).toContain('{{pickupPoint.address}}');
+    expect(checkoutMarkup).toContain('{{deliveryNote}}');
+    expect(checkoutMarkup).toContain('未付款时，取消会关闭整批订单。');
+    for (const markup of [checkoutMarkup, detailMarkup]) {
+      expect(markup).toContain('付款后不能自助取消或退款');
+      expect(markup).toContain('实际领取或确认送达后 24 小时内可申请品质售后');
+    }
+    const order = readFileSync(join(sourceRoot, 'pages/order-detail/index.wxml'), 'utf8');
+    expect(order).not.toContain('申请取消订单');
+    expect(order).toContain('open-type="contact"');
   });
 });

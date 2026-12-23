@@ -45,6 +45,42 @@ describe("order detail payment recovery", () => {
     vi.resetModules();
   });
 
+  it("keeps pickup deadlines off home deliveries and auto-confirmed pickup orders", async () => {
+    const order = {
+      id: "order", status: "COMPLETED", totalCents: 1290, items: [], deliveryPlan: null,
+      createdAt: "2026-01-01T00:00:00.000Z", expiresAt: "2026-01-01T00:15:00.000Z",
+      serverTime: "2026-01-02T00:00:00.000Z",
+    };
+    const getOrder = vi.fn();
+    vi.doMock("../../utils/api", () => ({
+      api: { getOrder }, AuthExpiredError: class extends Error {},
+      customerAuth: { captureSessionEpoch: () => 1, isLoggedIn: () => true },
+      customerErrorMessage: () => "读取失败",
+    }));
+    let definition!: PageDefinition;
+    vi.stubGlobal("Page", (page: unknown) => { definition = page as PageDefinition; });
+    await import("./index");
+    const instance: PageInstance = {
+      data: { ...definition.data, id: order.id },
+      setData(patch) { Object.assign(this.data, patch); },
+      refreshPaymentCountdown() {},
+    };
+    const load = async (fields: Record<string, unknown>) => {
+      getOrder.mockResolvedValueOnce({ ...order, ...fields });
+      expect(await definition.loadOrder.call(instance)).toBe(true);
+      return instance.data.order;
+    };
+    for (const status of ["PENDING_PAYMENT", "PAID_WAITING_CLOSE", "LOCKED", "ALLOCATING", "IN_TRANSIT", "COMPLETED", "REFUNDING", "REFUNDED", "CANCELLED"]) {
+      expect(await load({ status, homeDelivery: { shippingFeeCents: 100, address: { recipient: "测试", regionName: "东城区", addressLine: "测试地址" } } }))
+        .toMatchObject({ pickupDeadlineText: "", pickupWindowText: null, canPickup: false, pickupReceiptViews: [] });
+    }
+    expect(await load({ pickupAutoConfirm48h: true })).toMatchObject({ pickupDeadlineText: "" });
+    expect(await load({ pickupWindow: { autoConfirmAt: order.serverTime, status: "ACTIVE" } })).toMatchObject({ pickupDeadlineText: "" });
+    expect(await load({ pickupDeadlineAt: order.serverTime })).toMatchObject({ pickupDeadlineText: expect.stringContaining("领取截止") });
+    expect(await load({})).toMatchObject({ pickupDeadlineText: expect.stringContaining("第3个自然日") });
+    vi.doUnmock("../../utils/api");
+  });
+
   it("continues payment on the existing order without creating another order", async () => {
     const requests: RequestOption[] = [];
     const showModal = vi.fn(() => Promise.resolve({ confirm: false }));
@@ -158,7 +194,7 @@ describe("order detail payment recovery", () => {
     ).toHaveLength(1);
     expect(showModal).not.toHaveBeenCalled();
     expect(redirectTo).toHaveBeenCalledWith(expect.objectContaining({
-      url: "/pages/payment-result/index?resource=order&id=order-existing&outcome=uncertain",
+      url: "/pages/payment-result/index?resource=order&id=order-existing&outcome=prepay-failed",
     }));
   });
 
@@ -196,6 +232,43 @@ describe("order detail payment recovery", () => {
     expect(redirectTo).toHaveBeenCalledWith(expect.objectContaining({
       url: "/pages/payment-result/index?resource=checkout&id=batch-original&outcome=cancelled",
     }));
+  });
+
+  it("returns to the original WeChat trade number after cold-start login and opens only the batch read view", async () => {
+    const tradeNo = "HB1700000000000ABCDEF12";
+    const resolvePaymentOrder = vi.fn(async () => ({ resource: "checkout", id: "batch-owned" }));
+    const getOrder = vi.fn();
+    const navigateToCustomerLogin = vi.fn();
+    const redirectTo = vi.fn();
+    let loggedIn = false;
+    vi.doMock("../../utils/api", () => ({
+      api: { resolvePaymentOrder, getOrder }, AuthExpiredError: class extends Error {},
+      customerAuth: { captureSessionEpoch: () => Number(loggedIn), isLoggedIn: () => loggedIn },
+      customerErrorMessage: (_error: unknown, fallback: string) => fallback,
+    }));
+    vi.doMock("../../utils/auth-navigation", () => ({ navigateToCustomerLogin }));
+    vi.doMock("../../utils/auth-intent", () => ({ consumeCancelReturnSuppression: vi.fn(() => false) }));
+    vi.stubGlobal("wx", { redirectTo });
+    let definition!: PageDefinition & { onLoad: (this: PageInstance, options: Record<string, string>) => void };
+    vi.stubGlobal("Page", (page: typeof definition) => { definition = page; });
+    await import("./index");
+    const instance: PageInstance = {
+      data: { ...definition.data },
+      setData(patch) { Object.assign(this.data, patch); },
+    };
+    instance.loadOrder = () => definition.loadOrder.call(instance);
+    definition.onLoad.call(instance, { id: tradeNo });
+    definition.onShow.call(instance);
+    await flushPromises();
+    expect(navigateToCustomerLogin).toHaveBeenCalledWith("order-detail", `/pages/order-detail/index?id=${tradeNo}`);
+    expect(resolvePaymentOrder).not.toHaveBeenCalled();
+    definition.onHide.call(instance);
+    loggedIn = true;
+    definition.onShow.call(instance);
+    await flushPromises();
+    expect(resolvePaymentOrder).toHaveBeenCalledWith(tradeNo);
+    expect(redirectTo).toHaveBeenCalledWith({ url: `/pages/payment-result/index?resource=checkout&id=batch-owned&outcome=uncertain&tradeNo=${tradeNo}` });
+    expect(getOrder).not.toHaveBeenCalled();
   });
 
   it("revalidates the order and keeps an in-flight payment result after hide/show", async () => {
@@ -314,6 +387,10 @@ describe("order detail payment recovery", () => {
     };
     instance.loadOrder = () => definition.loadOrder.call(instance);
 
+    instance.data.order = { ...order, status: "PAID_WAITING_CLOSE", canCancel: true };
+    await definition.cancel.call(instance);
+    expect(api.cancelOrder).not.toHaveBeenCalled();
+    instance.data.order = order;
     const cancel = definition.cancel.call(instance);
     await flushPromises();
     expect(instance.data.cancelling).toBe(true);

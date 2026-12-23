@@ -10,6 +10,77 @@ import type { AdminPage } from "../navigation.ts";
 import { displayLabel } from "../labels.ts";
 import { dateTime } from "../admin-page-support.tsx";
 
+function HomeShipmentActions({ order, onSave }: { order: Order; onSave: () => Promise<void> }) {
+  const shipment = order.homeDelivery?.shipment;
+  const [carrier, setCarrier] = useState("");
+  const [trackingNumber, setTrackingNumber] = useState("");
+  const [evidenceReference, setEvidenceReference] = useState("");
+  const [saving, setSaving] = useState(false);
+  const { message } = AntApp.useApp();
+  if (!["LOCKED", "ALLOCATING", "IN_TRANSIT"].includes(order.status)) return null;
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (shipment) await api.confirmHomeDelivery(order.id, {
+        carrier: shipment.carrier, trackingNumber: shipment.trackingNumber, evidenceReference: evidenceReference.trim(),
+      });
+      else await api.registerHomeShipment(order.id, { carrier: carrier.trim(), trackingNumber: trackingNumber.trim() });
+      await onSave();
+      void message.success(shipment ? "已确认送达" : "已保存运单");
+    } catch (error) {
+      void message.error(adminErrorText(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Card size="small" title={shipment ? "送达确认" : "登记运单"}>
+      <Space direction="vertical" style={{ width: "100%" }}>
+        {shipment ? (
+          <label>最终送达凭证编号<Input value={evidenceReference} onChange={(event) => setEvidenceReference(event.target.value)} maxLength={100} /></label>
+        ) : (
+          <>
+            <label>快递公司<Input value={carrier} onChange={(event) => setCarrier(event.target.value)} maxLength={40} /></label>
+            <label>运单号<Input value={trackingNumber} onChange={(event) => setTrackingNumber(event.target.value)} maxLength={48} /></label>
+          </>
+        )}
+        <Button permission="logistics.edit" loading={saving}
+          disabled={shipment ? !evidenceReference.trim() : !carrier.trim() || !/^[A-Za-z0-9-]{6,48}$/.test(trackingNumber.trim())}
+          onClick={() => void save()}>{shipment ? "确认已送达" : "保存运单"}</Button>
+      </Space>
+    </Card>
+  );
+}
+
+function CancellationRegistration({ order, onRegistered }: { order: Order; onRegistered: () => void }) {
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const { message } = AntApp.useApp();
+  const register = async () => {
+    if (saving || reason.trim().length < 2) return;
+    setSaving(true);
+    try {
+      await api.registerCancellation(order.id, reason.trim());
+      void message.success("已登记，请在取消申请中查看审核进度");
+      onRegistered();
+    } catch (error) {
+      void message.error(adminErrorText(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <Card size="small" title="发货前异常处理">
+    <Space direction="vertical" style={{ width: "100%" }}>
+      <Typography.Text type="secondary">登记后需运营审核、财务执行，才会原路退回本单实付金额。请勿填写联系方式或地址。</Typography.Text>
+      <Input.TextArea aria-label="异常原因" placeholder="填写异常原因（至少 2 个字）" value={reason}
+        onChange={event => setReason(event.target.value)} maxLength={500} disabled={saving} />
+      <Button permission="service.accept" disabled={reason.trim().length < 2} loading={saving}
+        onClick={() => void register()}>登记异常取消</Button>
+    </Space>
+  </Card>;
+}
+
 export function Orders({
   campaigns,
   points,
@@ -41,6 +112,8 @@ export function Orders({
   const [detailOrderId, setDetailOrderId] = useState(() => new URLSearchParams(window.location.search).get("orderId"));
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
+  const [pickupCounts, setPickupCounts] = useState<Awaited<ReturnType<typeof api.pickupOrderCounts>> | null>(null);
+  const [countLoading, setCountLoading] = useState(false);
   const can = useCan();
   const canViewPhone = can("consumers.phone.view");
   const [phoneLookupFailed, setPhoneLookupFailed] = useState(false);
@@ -69,7 +142,7 @@ export function Orders({
       if (active) setDetailLoading(false);
     });
     return () => { active = false; };
-  }, [detailOrderId]);
+  }, [detailOrderId, requestVersion]);
   useEffect(() => {
     let active = true;
     setSearching(true);
@@ -148,6 +221,17 @@ export function Orders({
     : undefined;
   const canService=can("service.view"), canFinance=can("finance.view"), canCancellations=can("cancellations.view"), canRecords=can("finance-records.view");
   const casePage = canService ? "service" : "finance";
+  const loadPickupCounts = async () => {
+    if (!filters.campaignId || countLoading) return;
+    setCountLoading(true);
+    try {
+      setPickupCounts(await api.pickupOrderCounts(filters.campaignId));
+    } catch (error) {
+      void message.error(adminErrorText(error));
+    } finally {
+      setCountLoading(false);
+    }
+  };
   return (
     <>
       <PageTitle
@@ -251,7 +335,10 @@ export function Orders({
       <Card
         className="order-results-panel"
         title={<span>订单结果 <Typography.Text type="secondary">· {searching ? "查询中…" : `共 ${result.total} 笔`}</Typography.Text></span>}
-        extra={<Button onClick={() => void exportOrders()} loading={exporting} disabled={searching || result.total === 0 || failed}>导出筛选结果</Button>}
+        extra={<Space>
+          {can("logistics.edit") && filters.campaignId && <Button loading={countLoading} onClick={() => void loadPickupCounts()}>网点单量试算</Button>}
+          <Button onClick={() => void exportOrders()} loading={exporting} disabled={searching || result.total === 0 || failed}>导出筛选结果</Button>
+        </Space>}
       >
       <Typography.Text className="order-export-note" type="secondary">单次最多导出 10,000 笔；超出时请缩小筛选范围。</Typography.Text>
       {failed && <Alert type="error" showIcon message="订单列表加载失败" description="请重试查询；当前数据不会被误显示为空结果。" action={<Button onClick={refreshOrders}>重试</Button>} />}
@@ -287,6 +374,17 @@ export function Orders({
         ]}
       />
       </Card>
+      <Modal open={Boolean(pickupCounts)} title="网点单量试算" footer={null} onCancel={() => setPickupCounts(null)}>
+        {pickupCounts && <Space direction="vertical">
+          <Typography.Text type="secondary">{pickupCounts.basis}</Typography.Text>
+          {pickupCounts.groups.length ? pickupCounts.groups.map((group) => (
+            <Card key={group.deliveryPlanId} size="small" title={points.find((point) => point.id === group.pickupPointId)?.name ?? group.pickupPointId}>
+              <Typography.Paragraph>共 {group.count} 笔</Typography.Paragraph>
+              {group.customers.map((customer) => <Typography.Paragraph key={customer.orderNumbers[0]}>{customer.orderNumbers.join("、")}</Typography.Paragraph>)}
+            </Card>
+          )) : <Empty description="没有可计入的实际提货记录" />}
+        </Space>}
+      </Modal>
       <Modal
         width={900}
         open={Boolean(detailOrderId)}
@@ -309,9 +407,12 @@ export function Orders({
               <Descriptions.Item label="团期">
                 {selected.campaignTitle ?? detailCampaign?.title ?? selected.campaignId}
               </Descriptions.Item>
-              <Descriptions.Item label="固定自提点">
-                {selected.pickupPointName ?? selected.deliveryPlan?.siteName ?? selected.pickupPointId}
+              <Descriptions.Item label={selected.homeDelivery ? "配送方式" : "固定自提点"}>
+                {selected.homeDelivery ? "配送到家" : selected.pickupPointName ?? selected.deliveryPlan?.siteName ?? selected.pickupPointId}
               </Descriptions.Item>
+              {selected.homeDelivery?.address && <Descriptions.Item label="收货地址" span={2}>
+                {selected.homeDelivery.address.recipient} {selected.homeDelivery.address.phone} {selected.homeDelivery.address.regionName} {selected.homeDelivery.address.addressLine}
+              </Descriptions.Item>}
               <Descriptions.Item label="支付状态">
                 {selected.paidAt ? `已支付（${dateTime(selected.paidAt)}）` : "待支付"}
               </Descriptions.Item>
@@ -319,17 +420,28 @@ export function Orders({
                 {selected.expiresAt ? dateTime(selected.expiresAt) : "—"}
               </Descriptions.Item>
               <Descriptions.Item label="实付金额">{money(selected.totalCents)}</Descriptions.Item>
-              <Descriptions.Item label="领取进度">
+              {!selected.homeDelivery && <Descriptions.Item label="领取进度">
                 {selected.items.reduce((sum, item) => sum + item.pickedUpQuantity, 0)} /
                 {selected.items.reduce((sum, item) => sum + item.fulfilledQuantity, 0)} 件
-              </Descriptions.Item>
+              </Descriptions.Item>}
               <Descriptions.Item label="配送状态">
-                {selected.deliveryPlan ? displayLabel(selected.deliveryPlan.status) : "—"}
+                {selected.homeDelivery
+                  ? selected.homeDelivery.shipment?.deliveredAt ? "已送达" : selected.homeDelivery.shipment ? "运输中" : "待登记运单"
+                  : selected.deliveryPlan ? displayLabel(selected.deliveryPlan.status) : "—"}
               </Descriptions.Item>
-              <Descriptions.Item label="领取截止">
-                {selected.pickupDeadlineAt ? dateTime(selected.pickupDeadlineAt) : "—"}
-              </Descriptions.Item>
+              {selected.homeDelivery ? <>
+                <Descriptions.Item label="快递费">{money(selected.homeDelivery.shippingFeeCents)}</Descriptions.Item>
+                <Descriptions.Item label="运单">{selected.homeDelivery.shipment ? `${selected.homeDelivery.shipment.carrier} · ${selected.homeDelivery.shipment.trackingNumber}` : "—"}</Descriptions.Item>
+              </> : <Descriptions.Item label="领取安排">
+                {selected.pickupWindow?.status === "HELD" ? "已自动确认，网点保管中" : selected.pickupDeadlineAt ? dateTime(selected.pickupDeadlineAt) : "—"}
+              </Descriptions.Item>}
             </Descriptions>
+            {selected.homeDelivery && can("logistics.edit") && <HomeShipmentActions key={selected.id} order={selected}
+              onSave={async () => {
+                const refreshed = await api.adminOrder(selected.id);
+                setSelected((current) => current?.id === refreshed.id ? refreshed : current);
+                refreshOrders();
+              }} />}
             <Typography.Title level={5}>商品与规格快照</Typography.Title>
             <Table
               rowKey={(item) => `${item.skuId ?? item.name}-${item.quantity}`}
@@ -347,6 +459,9 @@ export function Orders({
                 { title: "已退款", dataIndex: "refundedQuantity" },
               ]}
             />
+            {can("service.accept") && selected.paidAt && !selected.cancellation && !selected.homeDelivery?.shipment &&
+              ["PAID_WAITING_CLOSE", "LOCKED", "ALLOCATING"].includes(selected.status) &&
+              <CancellationRegistration key={selected.id} order={selected} onRegistered={refreshOrders} />}
             <Typography.Title level={5}>退款与售后记录</Typography.Title>
             {(selected.partialRefunds?.length ?? 0) === 0 &&
             !selected.cancellation &&

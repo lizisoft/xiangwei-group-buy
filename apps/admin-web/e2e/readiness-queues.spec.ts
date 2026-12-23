@@ -82,7 +82,7 @@ test("财务分页请求历史待办且缺金额依据时禁止退款", async ({
   await confirmDialog.getByRole("button", {name: "确认结清"}).click();
   await expect.poll(() => settlementConfirmations).toBe(1);
   await expect(settled).toHaveCount(0);
-  const cancellations = page.getByRole("region", {name: "截单后取消退款"});
+  const cancellations = page.getByRole("region", {name: "异常取消退款"});
   await page.getByRole("tab", {name: "取消退款"}).click();
   await expect(quality).toHaveCount(0);
   await expect(cancellations.getByText("共 501 条")).toBeVisible();

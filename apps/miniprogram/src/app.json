@@ -19,16 +19,16 @@
     "pages/login/index"
   ],
   "window": {
-    "navigationBarBackgroundColor": "#fffefa",
+    "navigationBarBackgroundColor": "#faf8f2",
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "乡味集",
-    "backgroundColor": "#fff7f3",
+    "backgroundColor": "#faf8f2",
     "backgroundTextStyle": "dark"
   },
   "tabBar": {
-    "color": "#677281",
-    "selectedColor": "#e84f3d",
-    "backgroundColor": "#ffffff",
+    "color": "#626c60",
+    "selectedColor": "#a63729",
+    "backgroundColor": "#fffefa",
     "borderStyle": "white",
     "list": [
       { "pagePath": "pages/home/index", "text": "首页", "iconPath": "assets/tab-home-default.png", "selectedIconPath": "assets/tab-home-active.png" },
@@ -37,12 +37,6 @@
     ]
   },
   "style": "v2",
-  "requiredPrivateInfos": ["getLocation"],
-  "permission": {
-    "scope.userLocation": {
-      "desc": "用于按距离推荐附近自提点"
-    }
-  },
   "sitemapLocation": "sitemap.json",
   "lazyCodeLoading": "requiredComponents",
   "usingComponents": {

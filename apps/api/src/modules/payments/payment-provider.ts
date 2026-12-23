@@ -27,11 +27,23 @@ export interface RefundRequest {
   outTradeNo: string;
   amountCents: number;
   totalCents: number;
+  transactionId?: string | null;
+  knownRefundId?: string | null;
+}
+type RefundPaymentFacts = { outTradeNo: string; transactionId: string; totalCents: number; refundCents: number };
+interface WechatRefundResponse {
+  refund_id?: string;
+  out_refund_no?: string;
+  out_trade_no?: string;
+  transaction_id?: string;
+  status?: string;
+  amount?: { currency?: string; refund?: number; total?: number };
 }
 export type ProviderRefundStatus = "PROCESSING" | "SUCCEEDED" | "FAILED" | "CLOSED" | "ABNORMAL";
 export interface RefundResult {
   providerRefundId: string | null;
   status: ProviderRefundStatus;
+  originalPayment?: RefundPaymentFacts;
 }
 export interface RefundNotFound {
   kind: "NOT_FOUND";
@@ -44,6 +56,7 @@ export interface RefundNotification {
   providerRefundId: string | null;
   status: ProviderRefundStatus;
   bodyHash: string;
+  originalPayment?: RefundPaymentFacts;
 }
 
 export interface PaymentReference { outTradeNo: string }
@@ -127,6 +140,22 @@ interface WechatEncryptedResource {
   nonce: string;
 }
 
+function wechatProductDescription(items: Order["items"]): string {
+  const description = items.map(({ name, quantity }) =>
+    `${name.replace(/[\p{Cc}\p{Cs}]+/gu, " ").trim()} ×${quantity}`,
+  ).join("、");
+  let bytes = 0;
+  let truncated = "";
+  for (const character of description) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > 127) break;
+    truncated += character;
+  }
+  if (!truncated)
+    throw new BusinessError("FINANCIAL_INCONSISTENT", "订单缺少可用于微信支付的商品信息", 409);
+  return truncated;
+}
+
 export class WechatPaymentProvider implements PaymentProvider {
   public readonly name = "wechat" as const;
   private readonly privateKey: string;
@@ -159,7 +188,7 @@ export class WechatPaymentProvider implements PaymentProvider {
         mchid: this.config.mchid,
         out_trade_no: order.orderNo,
         time_expire: new Date(expiresAt).toISOString(),
-        description: `${this.config.merchantName}社区团购订单`.slice(0, 127),
+        description: wechatProductDescription(order.items),
         notify_url: this.config.notifyUrl,
         amount: { total: Number(order.totalCents), currency: "CNY" },
         payer: { openid: payerOpenId },
@@ -233,15 +262,24 @@ export class WechatPaymentProvider implements PaymentProvider {
       resource: WechatEncryptedResource;
     };
     const value = this.decrypt(envelope.resource) as {
+      appid?: string;
+      mchid?: string;
+      trade_state?: string;
       out_trade_no?: string;
       transaction_id?: string;
-      amount?: { total?: number };
+      amount?: { total?: number; currency?: string };
     };
     if (
       !envelope.id ||
+      envelope.event_type !== "TRANSACTION.SUCCESS" ||
+      value.appid !== this.config.appId ||
+      value.mchid !== this.config.mchid ||
+      value.trade_state !== "SUCCESS" ||
       !value.out_trade_no ||
       !value.transaction_id ||
-      !Number.isSafeInteger(value.amount?.total)
+      value.amount?.currency !== "CNY" ||
+      !Number.isSafeInteger(value.amount.total) ||
+      Number(value.amount.total) <= 0
     )
       throw new BusinessError(
         "VALIDATION_ERROR",
@@ -259,10 +297,9 @@ export class WechatPaymentProvider implements PaymentProvider {
   }
 
   public async refund(input: RefundRequest): Promise<RefundResult> {
-    const response = await this.request<{
-      refund_id?: string;
-      status?: string;
-    }>("POST", "/v3/refund/domestic/refunds", {
+    if (!input.transactionId)
+      throw new BusinessError("FINANCIAL_INCONSISTENT", "原微信支付交易号缺失", 409);
+    const response = await this.request<WechatRefundResponse>("POST", "/v3/refund/domestic/refunds", {
       out_trade_no: input.outTradeNo,
       out_refund_no: input.providerRefundNo,
       reason: "社区团购订单退款",
@@ -273,20 +310,22 @@ export class WechatPaymentProvider implements PaymentProvider {
         currency: "CNY",
       },
     });
-    return {
-      providerRefundId: response.refund_id ?? null,
-      status: this.refundStatus(response.status),
-    };
+    const result = this.wechatRefundResult(response, input.providerRefundNo);
+    const payment = result.originalPayment;
+    if (payment.outTradeNo !== input.outTradeNo || payment.transactionId !== input.transactionId ||
+        payment.totalCents !== input.totalCents || payment.refundCents !== input.amountCents ||
+        (input.knownRefundId && result.providerRefundId !== input.knownRefundId))
+      throw new BusinessError("FINANCIAL_INCONSISTENT", "微信退款受理应答与原交易或退款金额不一致", 409);
+    // The submit endpoint confirms receipt. Finalize only after the signed
+    // notification or an independently verified refund query.
+    return { ...result, status: result.status === "SUCCEEDED" ? "PROCESSING" : result.status };
   }
   public async queryRefund(
     input: Pick<RefundRequest, "providerRefundNo">,
   ): Promise<RefundQueryResult> {
-    let response: { refund_id?: string; status?: string };
+    let response: WechatRefundResponse;
     try {
-      response = await this.request<{
-        refund_id?: string;
-        status?: string;
-      }>(
+      response = await this.request<WechatRefundResponse>(
         "GET",
         `/v3/refund/domestic/refunds/${encodeURIComponent(input.providerRefundNo)}`,
       );
@@ -299,9 +338,21 @@ export class WechatPaymentProvider implements PaymentProvider {
         return { kind: "NOT_FOUND" };
       throw error;
     }
+    return this.wechatRefundResult(response, input.providerRefundNo);
+  }
+  private wechatRefundResult(response: WechatRefundResponse, refundNo: string): RefundResult & { originalPayment: RefundPaymentFacts } {
+    const { refund_id, out_refund_no, out_trade_no, transaction_id, amount, status } = response;
+    if (!refund_id || out_refund_no !== refundNo || !out_trade_no || !transaction_id ||
+        amount?.currency !== "CNY" || typeof amount.total !== "number" || typeof amount.refund !== "number" ||
+        !Number.isSafeInteger(amount.total) || !Number.isSafeInteger(amount.refund) ||
+        amount.refund <= 0 || amount.total < amount.refund)
+      throw new BusinessError("FINANCIAL_INCONSISTENT", "微信退款应答的单号、原交易或金额不完整", 409);
     return {
-      providerRefundId: response.refund_id ?? null,
-      status: this.refundStatus(response.status),
+      providerRefundId: refund_id,
+      status: this.refundStatus(status),
+      originalPayment: {
+        outTradeNo: out_trade_no, transactionId: transaction_id, totalCents: amount.total, refundCents: amount.refund,
+      },
     };
   }
   public parseRefundNotification(
@@ -315,11 +366,20 @@ export class WechatPaymentProvider implements PaymentProvider {
       resource: WechatEncryptedResource;
     };
     const value = this.decrypt(envelope.resource) as {
+      mchid?: string;
+      out_trade_no?: string;
+      transaction_id?: string;
       out_refund_no?: string;
       refund_id?: string;
       refund_status?: string;
+      amount?: { total?: number; refund?: number };
     };
-    if (!envelope.id || !value.out_refund_no)
+    if (!envelope.id || value.mchid !== this.config.mchid || !value.out_trade_no || !value.transaction_id ||
+        !value.out_refund_no || !value.refund_id || !value.refund_status ||
+        !["SUCCESS", "CLOSED", "ABNORMAL"].includes(value.refund_status) ||
+        envelope.event_type !== `REFUND.${value.refund_status}` ||
+        !Number.isSafeInteger(value.amount?.total) || !Number.isSafeInteger(value.amount?.refund) ||
+        Number(value.amount?.refund) <= 0 || Number(value.amount?.refund) > Number(value.amount?.total))
       throw new BusinessError(
         "VALIDATION_ERROR",
         "微信退款回调内容不完整",
@@ -329,9 +389,15 @@ export class WechatPaymentProvider implements PaymentProvider {
       eventId: envelope.id,
       type: envelope.event_type,
       providerRefundNo: value.out_refund_no,
-      providerRefundId: value.refund_id ?? null,
+      providerRefundId: value.refund_id,
       status: this.refundStatus(value.refund_status),
       bodyHash: createHash("sha256").update(rawBody).digest("hex"),
+      originalPayment: {
+        outTradeNo: value.out_trade_no,
+        transactionId: value.transaction_id,
+        totalCents: value.amount!.total!,
+        refundCents: value.amount!.refund!,
+      },
     };
   }
 
@@ -403,7 +469,7 @@ export class WechatPaymentProvider implements PaymentProvider {
       signature.startsWith("WECHATPAY/SIGNTEST/")
     )
       throw new BusinessError("FORBIDDEN", "微信支付签名无效", 401);
-    if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300)
+    if (!/^\d+$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300)
       throw new BusinessError("FORBIDDEN", "微信支付通知已过期", 401);
     if (
       !verify(

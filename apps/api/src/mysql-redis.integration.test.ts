@@ -9,7 +9,7 @@ import { FulfillmentService } from "./modules/fulfillment/fulfillment-service.js
 import { CommunityQualityService } from "./modules/fulfillment/community-quality-service.js";
 import { LedgerService } from "./modules/finance/ledger-service.js";
 import { PaymentService } from "./modules/payments/payment-service.js";
-import type { PaymentProvider, RefundNotification } from "./modules/payments/payment-provider.js";
+import { MockPaymentProvider, type PaymentProvider, type RefundNotification } from "./modules/payments/payment-provider.js";
 import type { CommunityQualityCase, FulfillmentAllocation, FulfillmentException, OrderNotification, ServiceAreaInterest } from "./modules/core/types.js";
 import { Redis } from "ioredis";
 
@@ -123,10 +123,49 @@ describe.skipIf(!databaseUrl || !redisUrl)(
       await expect(first.getUser(firstId)).resolves.toMatchObject({ id: firstId });
       await expect(first.getUser(secondId)).resolves.toMatchObject({ id: secondId });
     });
-    it("serializes same-order pickup verification across MySQL pools for same and different request ids", async () => {
+    it("serializes delivered product claims across pools without pickup or shipping refunds", async () => {
+      const id = randomUUID();
+      const now = await first.databaseNow();
+      await first.saveOrder({
+        id, orderNo: id, userId: id, campaignId: id, serviceAreaId: id, pickupPointId: id, deliveryPlanId: id,
+        status: "COMPLETED", totalCents: moneyCents(1250), items: [], createdAt: now, expiresAt: now, paidAt: now, pickedUpAt: null,
+        homeDelivery: {
+          method: "HOME", shippingFeeCents: moneyCents(250),
+          address: {regionCode: "110101", regionName: "东城区", recipient: "测试", phone: "13800000000", addressLine: "测试地址"},
+          shipment: { carrier: "测试", trackingNumber: "TEST123", submittedAt: now, deliveredAt: now, deliveryEvidence: "test-evidence" },
+        },
+      });
+      await first.saveOrderLines(id, [{ id, catalogSkuId: id, productId: id, title: "商品", skuName: "份", quantity: 1, unitPriceCents: 1000, amountCents: 1000 }]);
+      await first.savePayment({ id, orderId: id, provider: "mock", providerPaymentId: id, status: "SUCCEEDED", amountCents: moneyCents(1250), clientPayload: {}, providerContext: {}, initiationLeaseUntil: null, initiationClaimToken: null, createdAt: now, succeededAt: now });
+      const results = await Promise.allSettled([first, second].map(pool =>
+        new CommunityQualityService(pool).submit(id, id, {
+          clientRequestId: randomUUID(), items: [{catalogSkuId: id, quantity: 1, reason: "QUALITY_CLAIM", description: "商品有质量问题"}],
+        }, randomUUID()),
+      ));
+      expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect((await second.listCommunityQualityCasesByOrder(id))).toHaveLength(1);
+      const claim = (await second.listCommunityQualityCasesByOrder(id))[0]!;
+      const service = new CommunityQualityService(first);
+      await service.accept(claim.id, "service", "受理", randomUUID());
+      const decision = await service.decide(claim.id, "operations", true, "核实", randomUUID());
+      const payments = new PaymentService(second, new MockPaymentProvider(), new LedgerService());
+      await payments.executePartialRefund(decision.refundExceptionId!);
+      await payments.executePartialRefund(decision.refundExceptionId!);
+      expect((await service.markFinanceExecuted(claim.id, "finance", randomUUID())).status).toBe("RESOLVED");
+      const refunds = await first.listPartialRefundsByOrder(id);
+      expect(refunds).toEqual([expect.objectContaining({ amountCents: 1000, status: "SUCCEEDED" })]);
+      expect((await second.listLedgerTransactions(refunds[0]!.id))[0]?.lines).toContainEqual(
+        expect.objectContaining({accountCode: "CUSTOMER_CONTRACT_LIABILITY", direction: "DEBIT", amountCents: 1000}),
+      );
+      expect(await first.listCommunityPickupReceiptsByOrder(id)).toEqual([]);
+      expect((await first.getOrder(id))?.items[0]).toMatchObject({ pickedUpQuantity: 0, refundedQuantity: 1 });
+    });
+    it.each([false, true])("serializes same-order pickup across MySQL pools with auto-confirmation %s", async (autoConfirmed) => {
       const suffix = `${Date.now()}-${randomUUID()}`;
       const now = new Date().toISOString();
       const future = new Date(Date.now() + 86_400_000).toISOString();
+      const deadline = autoConfirmed ? new Date(Date.now() - 1_000).toISOString() : future;
+      const codeHash = (code: string, secret: string) => createHmac("sha256", secret).update(code).digest("hex");
       const secret = `pickup-integration-${suffix}`;
       const areaId = `area-${suffix}`;
       const pointId = `point-${suffix}`;
@@ -158,14 +197,19 @@ describe.skipIf(!databaseUrl || !redisUrl)(
       await first.saveUser({ id: managerId, wechatOpenId: null, status: "ACTIVE", createdAt: now });
       await first.saveInternalStaff({ userId: managerId, staffNo: `STF-${suffix}`, displayName: "integration", phone: "13800000000", role: "PICKUP_MANAGER", status: "ACTIVE", createdBy: null, activatedAt: now, suspendedAt: null, suspensionReason: null, createdAt: now, updatedAt: now });
       await first.replaceStaffPickupPointAssignments(managerId, [{ staffUserId: managerId, pickupPointId: pointId, assignedBy: managerId, createdAt: now, updatedAt: now }]);
-      await first.saveOrder({ id: orderId, orderNo: `ORDER-${suffix}`, userId: `customer-${suffix}`, campaignId, serviceAreaId: areaId, pickupPointId: pointId, deliveryPlanId: planId, status: "READY_FOR_PICKUP", totalCents: moneyCents(3000), items: [{ orderLineId: lineId, skuId: skuId, productId: `product-${suffix}`, name: "integration", quantity: 3, unitPriceCents: moneyCents(1000), amountCents: moneyCents(3000), fulfilledQuantity: 3, pickedUpQuantity: 0, exceptionQuantity: 0, refundedQuantity: 0, refundedAmountCents: moneyCents(0) }], createdAt: now, expiresAt: future, paidAt: now, pickedUpAt: null });
+      await first.saveOrder({ id: orderId, orderNo: `ORDER-${suffix}`, userId: `customer-${suffix}`, campaignId, serviceAreaId: areaId, pickupPointId: pointId, deliveryPlanId: planId, status: "READY_FOR_PICKUP", totalCents: moneyCents(3000), items: [{ orderLineId: lineId, skuId: skuId, productId: `product-${suffix}`, name: "integration", quantity: 3, unitPriceCents: moneyCents(1000), amountCents: moneyCents(3000), fulfilledQuantity: 3, pickedUpQuantity: 0, exceptionQuantity: 0, refundedQuantity: 0, refundedAmountCents: moneyCents(0) }], createdAt: now, expiresAt: future, paidAt: now, pickedUpAt: null, ...(autoConfirmed ? { pickupAutoConfirm48h: true } : {}) });
       await first.savePayment({ id: `payment-${suffix}`, orderId, provider: "mock", providerPaymentId: `wx-payment-${suffix}`, status: "SUCCEEDED", amountCents: moneyCents(3000), clientPayload: {}, providerContext: {}, initiationLeaseUntil: null, initiationClaimToken: null, createdAt: now, succeededAt: now });
       await first.saveOrderLines(orderId, [{ id: lineId, catalogSkuId: skuId, productId: `product-${suffix}`, title: "integration", skuName: "one", quantity: 3, unitPriceCents: moneyCents(1000), amountCents: moneyCents(3000) }]);
       const line = (await first.listOrderLinesByOrderForUpdate(orderId))[0]!;
       line.fulfilledQuantity = 3;
       await first.updateOrderLine(line);
-      await first.savePickupCredential({ orderId, codeHash: createHmac("sha256", secret).update(pickupCode).digest("hex"), status: "ACTIVE", expiresAt: future });
-      await first.saveCommunityPickupWindow({ orderId, deliveryPlanId: planId, arrivedAt: now, deadlineAt: future, status: "ACTIVE", extensionCount: 0, extendedBy: null, extendedAt: null, dispositionBy: null, dispositionAt: null, dispositionNote: null, refundExceptionId: null, lossExceptionId: null });
+      await first.savePickupCredential({ orderId, codeHash: codeHash(pickupCode, secret), status: "ACTIVE", expiresAt: deadline });
+      await first.saveCommunityPickupWindow({ orderId, deliveryPlanId: planId, arrivedAt: now, deadlineAt: deadline,
+        ...(autoConfirmed ? { autoConfirmedAt: now, autoConfirmAt: deadline } : {}),
+        status: autoConfirmed ? "HELD" : "ACTIVE", extensionCount: 0,
+        extendedBy: null, extendedAt: null, dispositionBy: null, dispositionAt: null,
+        dispositionNote: null, refundExceptionId: null, lossExceptionId: null });
+      expect((await second.listPickupCodeCandidates(pointId, codeHash(pickupCode, secret)))[0]?.order.id).toBe(orderId);
 
       const ledger = new LedgerService();
       await ledger.recordPayment(first, (await first.getOrder(orderId))!);

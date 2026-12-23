@@ -442,7 +442,7 @@ if (phase === "seed") {
     const [orderRows] = await connection.query<RowDataPacket[]>("SELECT COUNT(*) AS total FROM community_entity_records WHERE collection='orders' AND entity_key LIKE 'capacity-order-%'");
     if (stateRows[0]?.mode !== "ENTITY" || Number(baseline[0]?.total) !== 1 || Number(orderRows[0]?.total) < REQUIRED_ORDER_COUNT)
       throw new Error(`EXPLAIN requires ENTITY mode and at least ${REQUIRED_ORDER_COUNT} identified baseline capacity orders`);
-    const probes: Array<[string, string, unknown[]]> = [
+    const probes: Array<[string, string, (string | Buffer)[]]> = [
       ["order-search", "SELECT o.entity_key,o.document FROM community_entity_records o WHERE o.collection='orders' AND o.record_status=? AND o.lookup_c=? ORDER BY o.created_at DESC,o.entity_key DESC LIMIT 100", ["COMPLETED", "capacity-point-00"]],
       ["dashboard-live-order-count", `SELECT COUNT(*) AS total FROM community_entity_records FORCE INDEX (ix_community_entity_status_created) WHERE collection='orders' AND record_status IN (${orderStatusesExcept(["COMPLETED", "CANCELLED", "REFUNDED"]).map(() => "?").join(",")})`, orderStatusesExcept(["COMPLETED", "CANCELLED", "REFUNDED"])],
       ["historical-completed-count", "SELECT COUNT(*) AS total FROM community_entity_records FORCE INDEX (ix_community_entity_status_created) WHERE collection='orders' AND record_status IN (?)", ["COMPLETED"]],

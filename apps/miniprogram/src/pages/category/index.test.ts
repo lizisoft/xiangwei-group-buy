@@ -30,7 +30,7 @@ describe("category page", () => {
     });
   });
 
-  it("increments the image refresh key when returning from a category to all products", async () => {
+  it("keeps the image refresh key when returning from a category to all products", async () => {
     let page: CategoryPage | undefined;
     vi.stubGlobal("Page", (definition: CategoryPage) => { page = definition; return definition; });
     await import("./index");
@@ -39,10 +39,10 @@ describe("category page", () => {
     page.setData = (patch) => Object.assign(page!.data, patch);
     page.selectCategory.call(page, { currentTarget: { dataset: { category: "工具" } } });
     expect(page.data.products).toHaveLength(1);
-    expect(page.data.imageRefreshKey).toBe(4);
+    expect(page.data.imageRefreshKey).toBe(3);
     page.selectCategory.call(page, { currentTarget: { dataset: { category: "全部" } } });
     expect(page.data.products).toHaveLength(2);
-    expect(page.data.imageRefreshKey).toBe(5);
+    expect(page.data.imageRefreshKey).toBe(3);
   });
 
   it("keeps a banner category intent until products finish loading on first entry", async () => {

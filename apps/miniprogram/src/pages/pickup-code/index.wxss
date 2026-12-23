@@ -3,3 +3,7 @@
 .pickup-card {margin:40rpx;padding:46rpx 26rpx;border-radius:24rpx;background:#fffefa;box-shadow:none;}.pickup-card__stamp {background:transparent;margin-bottom:24rpx;}.pickup-code__asset {width:64rpx;height:64rpx;}.pickup-card__title {font-size:32rpx;line-height:1.5;}.pickup-card__code {color:#3f6b35;letter-spacing:10rpx;font-size:76rpx;overflow-wrap:anywhere;}.pickup-card__hint {font-size:25rpx;line-height:1.7;}.pickup-card__warning {font-size:24rpx;line-height:1.7;color:#626c60;}.pickup-card__error {font-size:26rpx;line-height:1.6;}.pickup-card .primary-button,.pickup-card .secondary-button {width:100%!important;margin:24rpx 0 0!important;padding:20rpx!important;}
 
 .pickup-card__order{margin-top:28rpx;padding-top:20rpx;border-top:1rpx solid #e9e7df;overflow-wrap:anywhere}.pickup-card__copy{display:inline-block;width:auto;margin:12rpx auto 0;padding:8rpx 20rpx;color:#3f6b35;background:#f2f5ed;font-size:24rpx;line-height:1.6;border-radius:12rpx}.pickup-card__copy::after{border:0}
+
+.pickup-card{margin:34rpx 28rpx calc(34rpx + env(safe-area-inset-bottom))}
+.pickup-card__code{font-variant-numeric:tabular-nums}
+.pickup-card__order,.pickup-card__error{overflow-wrap:anywhere}

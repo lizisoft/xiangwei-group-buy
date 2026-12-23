@@ -45,6 +45,7 @@ const LABELS: Record<string, string> = {
   PENDING_OPERATOR_CONFIRMATION: "待运营确认",
   CONFIRMED: "已确认",
 
+  HELD: "已自动确认 · 网点保管中",
   EXPIRED_PENDING: "已逾期待处理",
   EXTENDED: "已延期",
   REFUND_PENDING: "退款处理中",

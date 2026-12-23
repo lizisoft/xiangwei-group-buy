@@ -48,6 +48,8 @@ export function resolveAdminPageFromSearch(
   return fallback && isAllowedAdminPage(roles, fallback, permissions) ? fallback : getDefaultAdminPage(roles, permissions);
 }
 
+const catalogAdminPages = new Set<AdminPage>(["dashboard", "products", "categories", "campaigns", "pickup-points", "areas"]);
+
 const globalRoles = ["OPERATOR", "SUPER_ADMIN", "FINANCE", "CUSTOMER_SERVICE"];
 
 export function getAdminPageModule(page: AdminPage): AdminPage {
@@ -109,7 +111,9 @@ export function isPointWorkbenchUser(roles: readonly string[]): boolean {
 export function getAdminNavigation(
   roles: readonly string[], permissions?: readonly string[],
 ): AdminNavigationGroup[] {
+  const catalogOnly = import.meta.env.BASE_URL === "/admin/" && import.meta.env.VITE_FULL_OPERATIONS !== "true";
   if (isPointWorkbenchUser(roles)) {
+    if (catalogOnly) return [];
     return [
       {
         key: "point-workbench",
@@ -135,7 +139,8 @@ export function getAdminNavigation(
       items: group.items
         .filter(
           (item) =>
-            isSuperAdmin || (permissions === undefined ? item.roles.some((role) => roles.includes(role)) : !["settings", "roles", "permissions"].includes(item.key) && permissions.includes(permissionFor(item.key))),
+            (!catalogOnly || catalogAdminPages.has(item.key)) &&
+            (isSuperAdmin || (permissions === undefined ? item.roles.some((role) => roles.includes(role)) : !["settings", "roles", "permissions"].includes(item.key) && permissions.includes(permissionFor(item.key)))),
         ),
     }))
     .filter((group) => group.items.length > 0);

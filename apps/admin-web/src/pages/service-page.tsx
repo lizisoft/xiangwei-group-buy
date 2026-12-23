@@ -61,7 +61,7 @@ export function PickupWindowQueue({
       <Typography.Title level={4}>逾期领取处理</Typography.Title>
       <OperationsQueueTable
         rowKey="orderId"
-        loadPage={api.pickupWindowsPage} refreshToken={values} statuses={["EXPIRED_PENDING", "REFUND_PENDING", "ACTIVE", "EXTENDED", "LOSS_RECORDED", "CLOSED"]}
+        loadPage={api.pickupWindowsPage} refreshToken={values} statuses={["EXPIRED_PENDING", "REFUND_PENDING", "HELD", "ACTIVE", "EXTENDED", "LOSS_RECORDED", "CLOSED"]}
         locale={{ emptyText: "暂无需要运营处理的领取窗口" }}
         columns={[
           { title: "订单", render: (_, value) => value.orderNo ?? value.orderId },
@@ -219,7 +219,7 @@ export function Service({
     <>
       <PageTitle
         title={view === "cancellations" ? "取消申请" : "售后与异常"}
-        subtitle={view === "cancellations" ? "查看并审核用户的取消申请" : "按问题类型处理售后，退款执行请前往财务退款待办"}
+        subtitle={view === "cancellations" ? "审核客服登记的异常取消，跟进历史申请" : "按问题类型处理售后，退款执行请前往财务退款待办"}
       />
       {loading && <div className="neutral-loading-strip" role="status" aria-label="正在刷新售后队列"><Spin size="small" /></div>}
       {error && (
@@ -247,7 +247,8 @@ export function Service({
         rowKey="id"
         loadPage={api.qualityPage} refreshToken={quality} statuses={["REGISTERED", "ACCEPTED", "REFUNDING", "REJECTED", "RESOLVED"]}
         columns={[
-          { title: "订单", render: (_, value) => value.orderNo ?? value.orderId },
+          { title: "订单", render: (_, value) => <>{value.orderNo ?? value.orderId}
+            {value.homeDeliveredAt && <div>配送到家 · {dateTime(value.homeDeliveredAt)} 送达</div>}</> },
           {
             title: "商品/数量/问题",
             render: (_, value) =>
@@ -400,7 +401,7 @@ export function Service({
             setCancellationAction({ ...cancellationAction, note: value.note.trim() })
           }
         >
-          <Form.Item name="note" label="审核理由" rules={[{ required: true, min: 2, message: "必须填写审核理由" }]}>
+          <Form.Item name="note" label="审核理由" extra="审核理由顾客可见，请勿填写内部备注或个人信息。" rules={[{ required: true, min: 2, message: "必须填写审核理由" }]}>
             <Input.TextArea rows={3} disabled={submitting} />
           </Form.Item>
           <Button type="primary" htmlType="submit">继续复核</Button>
@@ -415,7 +416,7 @@ export function Service({
         onOk={() => void submitCancellation()}
         onCancel={() => !submitting && setCancellationAction(null)}
       >
-        确认{cancellationAction?.approved ? "批准" : "拒绝"}该截单后取消申请？
+        确认{cancellationAction?.approved ? "批准" : "拒绝"}该异常取消申请？
       </Modal>
     </>
   );

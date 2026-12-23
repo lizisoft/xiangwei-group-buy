@@ -66,6 +66,24 @@ interface CampaignDto {
     | "CANCELLED";
 }
 
+interface HomeDeliveryAddressDto {
+  regionCode: string;
+  recipient: string;
+  phone: string;
+  addressLine: string;
+}
+interface HomeDeliveryOptionDto {
+  regionCode: string;
+  label: string;
+  shippingFeeCents: number;
+}
+interface CheckoutOrderInput {
+  campaignId: string;
+  serviceAreaId: string;
+  pickupPointId: string;
+  items: Array<{ skuId: string; quantity: number }>;
+  fulfillment?: { method: "HOME"; address: HomeDeliveryAddressDto; expectedTotalCents: number };
+}
 interface OrderDto {
   id: string;
   orderNo: string;
@@ -76,6 +94,11 @@ interface OrderDto {
   deliveryPlan: DeliveryPlanDto | null;
   status: string;
   totalCents: number;
+  homeDelivery?: {
+    shippingFeeCents: number;
+    address: HomeDeliveryAddressDto & { regionName: string };
+    shipment?: { carrier: string; trackingNumber: string; submittedAt: string; deliveredAt: string | null } | null;
+  };
   checkoutBatch?: { id: string; totalCents: number; orderCount: number; status: "PENDING_PAYMENT" | "PAID" | "CANCELLED"; expiresAt: string };
   createdAt: string;
   expiresAt: string;
@@ -143,18 +166,23 @@ interface OrderDto {
     items: Array<{
       id: string;
       catalogSkuId: string;
-      pickupReceiptId: string;
+      pickupReceiptId: string | null;
+      homeDeliveredAt?: string;
       pickedUpQuantitySnapshot: number;
       disputedQuantity: number;
       reason: "PICKUP_SHORTAGE" | "PICKUP_DAMAGE" | "QUALITY_CLAIM";
       description: string;
     }>;
   }>;
+  pickupAutoConfirm48h?: true;
+  pickupAutoConfirmedAt?: string | null;
   pickupWindow?: {
+    autoConfirmAt?: string;
     arrivedAt: string;
     deadlineAt: string;
     status:
       | "ACTIVE"
+      | "HELD"
       | "EXPIRED_PENDING"
       | "EXTENDED"
       | "REFUND_PENDING"

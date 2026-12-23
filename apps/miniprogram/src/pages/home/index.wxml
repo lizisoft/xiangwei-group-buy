@@ -1,28 +1,30 @@
 <view class="ui-view home">
   <view class="ui-view home-hero">
     <view class="home-safe-top" style="height: {{statusBarHeight}}px"></view>
-    <view class="home-brand" style="padding-right: {{menuReserveWidth}}px"><text class="ui-text home-brand__name">乡味集</text><text class="ui-text home-brand__slogan">附近好味道 · 一起带回家</text></view>
+    <view class="home-brand" style="padding-right: {{menuReserveWidth}}px"><text class="ui-text home-brand__name">乡味集</text></view>
     <view class="pickup-card" bindtap="openPickup">
-      <view class="pickup-card__copy"><text class="ui-text pickup-card__eyebrow">当前固定自提点</text><text class="ui-text pickup-card__name">{{pickupPoint ? pickupPoint.name : '选择固定自提点'}}<text class="pickup-card__chevron">›</text></text><text wx:if="{{pickupPoint && pickupPoint.displayAddress}}" class="ui-text pickup-card__address">{{pickupPoint.displayAddress}}</text><text wx:elif="{{!pickupPoint}}" class="ui-text pickup-card__address">选择附近真实自提点，查看本期好物</text></view>
+      <view class="pickup-card__copy"><text class="ui-text pickup-card__name">{{pickupPoint ? pickupPoint.name : '选择自提点'}}<text class="pickup-card__chevron">›</text></text><text wx:if="{{pickupPoint && pickupPoint.displayAddress}}" class="ui-text pickup-card__address">{{pickupPoint.displayAddress}}</text></view>
       <view wx:if="{{pickupPoint && pickupPoint.photoUrl}}" class="pickup-photo"><product-image src="{{pickupPoint.photoUrl}}" image-mode="aspectFill" label="自提点照片" /></view>
       <view wx:elif="{{pickupPoint}}" class="pickup-photo pickup-photo--empty"><text>暂无点位照片</text></view>
-      <view wx:else class="pickup-photo pickup-photo--empty"><text>先选点位</text></view>
+      <view wx:else class="pickup-photo pickup-photo--empty"><text>选择点位</text></view>
     </view>
   </view>
 
   <view class="ui-view home-content">
     <view class="home-feature">
-      <swiper wx:if="{{banners.length}}" class="home-banner" autoplay="{{banners.length > 1}}" circular="{{banners.length > 1}}" indicator-dots="{{banners.length > 1}}" interval="5000">
-        <swiper-item wx:for="{{banners}}" wx:key="id"><view class="home-banner__item" data-index="{{index}}" bindtap="openBanner"><image class="home-banner__image" src="{{item.imageUrl}}" mode="aspectFill"/><view class="home-banner__copy"><text class="ui-text home-banner__title">{{item.title}}</text><text wx:if="{{item.subtitle}}" class="ui-text home-banner__subtitle">{{item.subtitle}}</text></view></view></swiper-item>
-      </swiper>
-      <view wx:else class="origin-story"><image class="origin-story__image" src="/assets/hero-sorghum-field.jpg" mode="aspectFill"/><view class="origin-story__cover"><text class="ui-text origin-story__title">时令之味，一起带回家</text><text class="ui-text origin-story__note">附近自提 · 按团集中到货</text></view></view>
+      <view class="home-promo">
+        <swiper wx:if="{{banners.length}}" class="home-banner" autoplay="{{banners.length > 1}}" circular="{{banners.length > 1}}" indicator-dots="{{banners.length > 1}}" interval="5000">
+          <swiper-item wx:for="{{banners}}" wx:key="id"><view class="home-banner__item" data-index="{{index}}" bindtap="openBanner"><image class="home-banner__image" src="{{item.imageUrl}}" mode="aspectFill"/><view class="home-banner__copy"><text class="ui-text home-banner__title">{{item.title}}</text><text wx:if="{{item.subtitle}}" class="ui-text home-banner__subtitle">{{item.subtitle}}</text></view></view></swiper-item>
+        </swiper>
+        <view wx:else class="origin-story"><image class="origin-story__image" src="/assets/hero-sorghum-field.jpg" mode="aspectFill"/></view>
+      </view>
       <view class="feature-info">
         <view wx:if="{{heroCampaign}}" class="feature-campaign">
-          <view class="feature-campaign__heading"><text class="ui-text feature-campaign__title">{{heroCampaign.title}}</text><text class="ui-text feature-campaign__badge">正在收单</text></view>
-          <view class="feature-campaign__facts"><view><text class="ui-text feature-campaign__label">距截单</text><text class="ui-text feature-campaign__countdown">{{countdownText}}</text></view><view class="feature-campaign__arrival"><text class="ui-text feature-campaign__label">截单 {{heroCampaign.cutoffText}}</text><text class="ui-text feature-campaign__date">预计到货 {{heroCampaign.arrivalText}}</text></view></view>
+          <view class="feature-campaign__heading"><text class="ui-text feature-campaign__title">{{heroCampaign.title}}</text><text class="ui-text feature-campaign__badge">{{pickupPoint && !pickupContextUnavailable ? '正在收单' : '本期商品'}}</text></view>
+          <view class="feature-campaign__facts"><view><text class="ui-text feature-campaign__label">距截单</text><text class="ui-text feature-campaign__countdown">{{countdownText}}</text></view><view class="feature-campaign__arrival"><text class="ui-text feature-campaign__label">截单 {{heroCampaign.cutoffText}}</text><text class="ui-text feature-campaign__date">{{heroCampaign.arrivalText ? '预计到货 ' + heroCampaign.arrivalText : '到货时间待定'}}</text></view></view>
         </view>
-        <view wx:else class="feature-campaign feature-campaign--empty"><text class="ui-text feature-campaign__title">{{pickupPoint ? '本期团购筹备中' : '选择固定自提点，看看附近团购'}}</text><text class="ui-text feature-campaign__date">{{pickupPoint ? '开团后会显示真实截单与到货安排' : '可选点位和商品以当前服务区域为准'}}</text></view>
-        <subscription-reminder class="home-reminder" />
+        <view wx:else class="feature-campaign feature-campaign--empty"><text class="ui-text feature-campaign__title">本期团购筹备中</text></view>
+        <subscription-reminder class="home-reminder" compact="{{true}}" />
       </view>
     </view>
 
@@ -31,27 +33,27 @@
         <view class="category-tile__icon"><image src="{{item.icon}}" mode="aspectFit"/></view><text class="ui-text category-tile__label">{{item.label}}</text>
       </view>
     </view>
-    <view class="shopping-heading"><text class="ui-text shopping-heading__title">正在团购</text><text class="ui-text shopping-heading__note">{{campaignGroups.length}} 个团期可购 · 各团截单与到货安排独立</text></view>
     <view class="home-search"><text class="search-mark">⌕</text><input value="{{searchQuery}}" placeholder="搜索本期商品" confirm-type="search" bindinput="onSearchInput"/><text wx:if="{{searchQuery}}" class="home-search__clear" catchtap="clearSearch">×</text></view>
 
     <view wx:if="{{loading}}" class="state-card"><text class="state-card__title">正在准备本期好物…</text></view>
     <view wx:elif="{{error}}" class="state-card state-card--error"><text class="state-card__title">暂时加载不了</text><text class="state-card__copy">{{error}}</text><button class="ui-button state-card__button" bindtap="loadCampaigns">重新加载</button></view>
-    <view wx:elif="{{!availableAreaCount}}" class="state-card"><image class="state-card__icon" src="/assets/location-green.png" mode="aspectFit"/><text class="state-card__title">服务正在筹备中</text><text class="state-card__copy">暂时没有已开放的收货区域。留下开通意向，供我们安排后续服务。</text><button class="ui-button state-card__button" bindtap="openInterest">登记开通意向</button><button class="ui-button state-card__link" bindtap="openPickup">查看服务区域</button></view>
-    <view wx:elif="{{!area || !pickupPoint}}" class="state-card"><image class="state-card__icon" src="/assets/location-green.png" mode="aspectFit"/><text class="state-card__title">好味道，从附近开始</text><text class="state-card__copy">选择已开放的收货区域与固定自提点，查看这期为你准备的家乡好物。</text><button class="ui-button state-card__button" bindtap="openPickup">选择收货区域</button></view>
+    <view wx:elif="{{!allProducts.length && !availableAreaCount && !pickupContextUnavailable}}" class="state-card"><image class="state-card__icon" src="/assets/location-green.png" mode="aspectFit"/><text class="state-card__title">服务正在筹备中</text><text class="state-card__copy">暂时没有已开放的收货区域。留下开通意向，供我们安排后续服务。</text><button class="ui-button state-card__button" bindtap="openInterest">登记开通意向</button><button class="ui-button state-card__link" bindtap="openPickup">查看服务区域</button></view>
+    <view wx:elif="{{!allProducts.length && !pickupPoint}}" class="state-card"><image class="state-card__icon" src="/assets/location-green.png" mode="aspectFit"/><text class="state-card__title">好味道，从附近开始</text><text class="state-card__copy">选择已开放的收货区域与固定自提点，查看这期为你准备的家乡好物。</text><button class="ui-button state-card__button" bindtap="openPickup">选择收货区域</button></view>
     <view wx:elif="{{!allProducts.length}}" class="state-card"><text class="state-card__title">本期好物正在筹备</text><text class="state-card__copy">已为你记住{{pickupPoint.name}}。开团后，可以在这里查看本期商品。</text><button class="ui-button state-card__button" bindtap="openMessages">查看订单消息</button><button class="ui-button state-card__link" bindtap="openPickup">查看其他自提点</button></view>
     <view wx:elif="{{!campaigns.length}}" class="state-card"><text class="state-card__title">这个分类暂无商品</text><text class="state-card__copy">可以看看其他分类的本期好物。</text><button class="ui-button state-card__button" data-category="全部" bindtap="changeCategory">查看全部好物</button></view>
 
-    <view class="campaign-list"><view wx:for="{{campaignGroups}}" wx:for-item="campaign" wx:key="id" class="campaign-group">
-      <view class="campaign-group__heading"><view class="campaign-group__title-row"><text class="ui-text campaign-group__title">{{campaign.title}}</text><text class="campaign-group__status">{{campaign.statusText}}</text></view><view class="campaign-group__schedule"><text class="ui-text">截单 {{campaign.cutoffText}}</text><text class="ui-text">预计到货 {{campaign.arrivalText}}</text></view></view>
+    <view wx:if="{{!loading && !error && pickupContextUnavailable && allProducts.length}}" class="state-card"><text class="state-card__copy">暂时无法确认自提点，商品仍可浏览。</text><button class="ui-button state-card__link" bindtap="loadCampaigns">重新加载自提点</button></view>
+    <view wx:if="{{!loading && campaignGroups.length}}" class="campaign-list"><view wx:for="{{campaignGroups}}" wx:for-item="campaign" wx:key="id" class="campaign-group">
+      <view wx:if="{{campaignGroups.length > 1 || !heroCampaign || campaign.id !== heroCampaign.id}}" class="campaign-group__heading"><view class="campaign-group__title-row"><text class="ui-text campaign-group__title">{{campaign.title}}</text><text class="campaign-group__status">{{campaign.statusText}}</text></view><view wx:if="{{!heroCampaign || campaign.id !== heroCampaign.id}}" class="campaign-group__schedule"><text class="ui-text">截单 {{campaign.cutoffText}}</text><text class="ui-text">{{campaign.arrivalText ? '预计到货 ' + campaign.arrivalText : '到货时间待定'}}</text></view></view>
       <view class="campaign-group__products"><view wx:for="{{campaign.products}}" wx:for-item="product" wx:key="renderKey" class="product-card" data-id="{{product.id}}" data-sku="{{product.skuId}}" bindtap="openCampaign">
         <view class="product-card__photos">
           <view wx:if="{{!product.imageUrls.length}}" class="product-photo product-photo--empty"><product-image src="" label="商品图片暂缺" /></view>
-          <view wx:else class="product-photo product-photo--single"><product-image src="{{product.imageUrls[0]}}" refresh-key="{{imageRefreshKey}}" auto-aspect="{{true}}" image-mode="aspectFit" style="height:auto" label="{{product.productTitle}}封面图" /><text wx:if="{{product.imageUrls.length > 1}}" class="product-photo__count">查看{{product.imageUrls.length}}张 ›</text></view>
+          <view wx:else class="product-photo product-photo--single"><product-image src="{{product.imageUrls[0]}}" refresh-key="{{imageRefreshKey}}" image-mode="aspectFit" label="{{product.productTitle}}封面图" /><text wx:if="{{product.imageUrls.length > 1}}" class="product-photo__count">查看{{product.imageUrls.length}}张 ›</text></view>
         </view>
-        <view class="product-card__body"><view class="product-card__top"><text class="product-card__category">{{product.category}}</text><text wx:if="{{product.origin}}" class="product-card__tag">{{product.origin}}</text></view><text class="ui-text product-card__title">{{product.productTitle}}</text><text wx:if="{{product.description}}" class="ui-text product-card__desc">{{product.description}}</text><text wx:if="{{product.skuName}}" class="ui-text product-card__sku">规格 · {{product.skuName}}</text><view class="product-card__foot"><view class="product-card__price-copy"><text class="ui-text price"><text class="price__currency">¥</text>{{product.priceText}}</text><text class="ui-text price-note">已售 {{product.salesQuantity}} 件</text></view><button class="ui-button buy-button" catchtap="addToCart" data-key="{{product.renderKey}}">加入购物车</button></view></view>
+        <view class="product-card__body"><view class="product-card__top"><text class="product-card__category">{{product.category}}</text><text wx:if="{{product.origin}}" class="product-card__tag">{{product.origin}}</text></view><text class="ui-text product-card__title">{{product.productTitle}}</text><text wx:if="{{product.skuName}}" class="ui-text product-card__sku">规格 · {{product.skuName}}</text><view class="product-card__foot"><view class="product-card__price-copy"><text class="ui-text price"><text class="price__currency">¥</text>{{product.priceText}}</text><text class="ui-text price-note">已售 {{product.salesQuantity}} 件</text></view><button wx:if="{{pickupPoint && !pickupContextUnavailable}}" class="ui-button buy-button" catchtap="addToCart" data-key="{{product.renderKey}}">加入购物车</button><button wx:else class="ui-button buy-button buy-button--secondary" catchtap="openCampaign" data-id="{{product.id}}" data-sku="{{product.skuId}}">查看详情</button></view></view>
       </view></view>
-      <view class="campaign-group__progress"><view class="campaign-group__progress-head"><text class="ui-text campaign-group__mode">{{campaign.groupingModeText}}</text><text class="ui-text campaign-group__quantity">已支付 {{campaign.paidQuantity}} / {{campaign.minimumQuantity}} 件</text></view><view class="campaign-group__track"><view class="campaign-group__track-value" style="width: {{campaign.progressPercent}}%;"></view></view><text class="ui-text campaign-group__hint">{{campaign.progressHint}}</text></view>
+      <view wx:if="{{pickupPoint}}" class="campaign-group__progress"><view class="campaign-group__progress-head"><text class="ui-text campaign-group__mode">{{campaign.groupingModeText}}</text><text class="ui-text campaign-group__quantity">已支付 {{campaign.paidQuantity}} / {{campaign.minimumQuantity}} 件</text></view><view class="campaign-group__track"><view class="campaign-group__track-value" style="width: {{campaign.progressPercent}}%;"></view></view></view>
     </view></view>
-    <view wx:if="{{cartCount > 0}}" class="cart-entry" bindtap="openCart"><text>查看购物车 · {{cartCount}} 件</text><text class="cart-entry__hint">本期商品统一结算 ›</text></view>
+    <view wx:if="{{cartCount > 0}}" class="cart-entry" bindtap="openCart"><text>查看购物车 · {{cartCount}} 件</text><text class="cart-entry__hint">›</text></view>
   </view>
 </view>

@@ -167,12 +167,18 @@ export class NotificationService {
   ): Promise<void> {
     const order = await store.getOrder(orderId);
     if (!order || !paidOrderStatuses.has(order.status)) return;
+    if (order.homeDelivery && ["SITE_CONFIRMED", "VEHICLE_DISPATCHED", "ARRIVED", "PICKUP_DEADLINE", "PICKUP_EXPIRED"].includes(type))
+      return;
     if (type === "ARRIVED" && order.status !== "READY_FOR_PICKUP") return;
     const preference = await store.getNotificationPreference(order.userId);
     const requiredTemplate = this.provider.templateIdFor?.(type);
-    const authorised = (preference?.types.includes(type) ?? false) &&
+    const autoConfirmReminder = order.pickupAutoConfirm48h && type === "PICKUP_DEADLINE";
+    const authorised = !autoConfirmReminder && (preference?.types.includes(type) ?? false) &&
       (!this.provider.templateIdFor || !!requiredTemplate && preference?.templateIds?.[type] === requiredTemplate);
-    const message = copy(type, plan);
+    const message = autoConfirmReminder ? {
+      title: "自提订单即将自动确认收货",
+      content: "商品仍在网点保管。请尽快打开订单查看取货码并领取。",
+    } : copy(type, plan);
     const now = new Date().toISOString();
     await store.createOrderNotificationIfAbsent({
       id: randomUUID(),

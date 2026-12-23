@@ -59,8 +59,10 @@ Page({
       this.setData({
         orderNo: order.orderNo,
         code: result.code,
-        expiresText: formatDateTime(result.expiresAt),
-        pickupDeadlineText: pickupDeadlineText(order.pickupDeadlineAt ?? order.pickupWindow?.deadlineAt),
+        expiresText: result.expiresAt ? formatDateTime(result.expiresAt) : "",
+        pickupDeadlineText: order.pickupWindow?.autoConfirmAt
+          ? (order.pickupAutoConfirmedAt ? "已自动确认收货，仍可凭码到点领取" : "商品到点后请尽快领取")
+          : pickupDeadlineText(order.pickupDeadlineAt ?? order.pickupWindow?.deadlineAt),
         latestQualityDeadlineText: latest ? qualityDeadlineText(latest.qualityDeadlineAt) : '',
       });
     } catch (error) {

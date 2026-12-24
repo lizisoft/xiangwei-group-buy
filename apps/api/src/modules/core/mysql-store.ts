@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { getCurrentInternalWriteActor } from "../auth/internal-write-context.js";
 import mysql, {
   type Pool,
@@ -74,6 +75,13 @@ export class AggregatePayloadMonitor {
     if (this.payloadBytes === null || this.payloadBytes < this.warningBytes) return "ok";
     return this.payloadBytes >= this.criticalBytes ? "critical" : "warning";
   }
+}
+
+function sameAggregate(before: string, after: string): boolean {
+  if (before === after) return true;
+  // Re-saving an object may change MySQL's key order. Only that case needs
+  // structural comparison. Array order (including map entries) still matters.
+  return before.length === after.length && isDeepStrictEqual(JSON.parse(before), JSON.parse(after));
 }
 
 class AggregateSnapshot extends MemoryStore {
@@ -950,15 +958,20 @@ export class MysqlStore extends MemoryStore implements CommerceStore {
           if (actor.accessRoleId) await this.loadEntityNeed(scope, { collection: "accessRoles", key: actor.accessRoleId });
         }
       }
+      // Compare exports under the same lock, after import has applied legacy
+      // defaults. An idle poll must not rewrite the row or bump updated_at.
+      const aggregate = mode === "LEGACY" ? scope.snapshot as AggregateSnapshot : null;
+      const before = aggregate?.serialize();
       const result = await this.context.run(scope, () => scope!.snapshot.transaction(() => work(this.facade)));
-      if (mode === "LEGACY") {
-        const serialized = (scope.snapshot as AggregateSnapshot).serialize();
-        const payloadBytes = Buffer.byteLength(serialized, "utf8");
-        await connection.execute(
-          "UPDATE community_product_state SET payload=?,updated_at=UTC_TIMESTAMP(3) WHERE id=1",
-          [serialized],
-        );
-        this.payloadMonitor.observe(payloadBytes);
+      if (aggregate && before !== undefined) {
+        const serialized = aggregate.serialize();
+        if (!sameAggregate(before, serialized)) {
+          await connection.execute(
+            "UPDATE community_product_state SET payload=?,updated_at=UTC_TIMESTAMP(3) WHERE id=1",
+            [serialized],
+          );
+          this.payloadMonitor.observe(Buffer.byteLength(serialized, "utf8"));
+        }
       }
       await connection.commit();
       return result;

@@ -70,6 +70,48 @@ describe.skipIf(!databaseUrl)("MysqlStore real isolated aggregate scopes", () =>
       : state[collection].some(([entryKey]: [string, unknown]) => entryKey === key);
   }
 
+  it("skips LEGACY updates for idle polls and reordered keys, but persists a same-size nested edit once", async (context) => {
+    if (entity) return context.skip();
+    const value = { ...user(), displayName: "甲" };
+    // Older rows omit profile defaults. Loading them must not cause a lazy
+    // migration on an idle worker pass, even when a user is saved unchanged.
+    await first.saveUser({
+      id: value.id, status: value.status, displayName: value.displayName,
+      wechatOpenId: value.wechatOpenId, createdAt: value.createdAt,
+    });
+    expect(await second.getUser(value.id)).toEqual(value);
+    const before = await stored();
+    const pool = (first as unknown as { pool: Pool }).pool;
+    const acquire = pool.getConnection.bind(pool);
+    const executions: Array<ReturnType<typeof vi.spyOn<PoolConnection, "execute">>> = [];
+    const acquisition = vi.spyOn(pool, "getConnection").mockImplementation(async () => {
+      const connection = await acquire();
+      executions.push(vi.spyOn(connection, "execute"));
+      return connection;
+    });
+    const updates = () => executions.flatMap(spy => spy.mock.calls)
+      .filter(call => /^UPDATE community_product_state\b/i.test(String(call[0])));
+    try {
+      for (let i = 0; i < 3; i++) {
+        expect(await first.claimPendingOrderNotifications(0, 1000, randomUUID())).toEqual([]);
+      }
+      const { displayName, ...fields } = value;
+      await first.saveUser({ displayName, ...fields });
+      expect(updates()).toHaveLength(0);
+      expect(await stored()).toEqual(before);
+      expect(first.getAggregatePayloadStatus().payloadBytes).toBe(Buffer.byteLength(String(before!.payload)));
+
+      await first.transaction(async scoped => {
+        await scoped.transaction(nested => nested.saveUser({ ...value, displayName: "乙" }));
+      });
+      expect(updates()).toHaveLength(1);
+      expect(await second.getUser(value.id)).toEqual({ ...value, displayName: "乙" });
+    } finally {
+      executions.forEach(spy => spy.mockRestore());
+      acquisition.mockRestore();
+    }
+  });
+
   it("rechecks revoked custom permissions after acquiring the cross-connection write lock", async () => {
     const id = randomUUID(); const now = new Date().toISOString();
     const superActor = {userId: "integration-rbac-root", roles: ["SUPER_ADMIN"] as ["SUPER_ADMIN"]};
